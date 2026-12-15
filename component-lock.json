@@ -5,7 +5,7 @@
   "rust": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
   "buildroot": "53a6f8c6065bae077acf4f4eda5f47b9dbf37861",
   "qemu-os-compat": "702a95e8a6101f83e171423b1e7078b91a77d0b7",
-  "q2-os": "9fa2db0ac705738b60c01525ad5ddb3e23c2ee13",
+  "q2-os": "aebfea24279f9d6ad8b738a4f7c44c6015d49534",
   "q2-toolchain": "46fc391ab4d8e694c754fe47149484efbf99bc9a",
   "tsrs": "a35ec49bea26c93d07a7269cfe6c27fec0d7f82c"
 }
