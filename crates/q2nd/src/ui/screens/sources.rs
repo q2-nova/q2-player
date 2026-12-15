@@ -9,7 +9,7 @@ use crate::ui::music_rows::{album_row, artist_row, track_row};
 use crate::ui::{Action, Ctx, Dest, long_duration};
 use std::sync::{Arc, Mutex};
 use subsonic::{Album, AlbumListType, Song, calls};
-use subsonic::AlbumListType::{AlphabeticalByArtist, AlphabeticalByName};
+use subsonic::AlbumListType::AlphabeticalByName;
 
 /// Publish a whole immutable page payload. Only pointer swaps/clones hold the
 /// shared lock; replacing an old page cannot destroy its song list under it.
@@ -147,10 +147,24 @@ impl Source for MusicMenu {
 
 /// Every album, for Cover Flow: by artist, as the classic orders it.
 pub async fn all_albums(lib: Arc<Library>, p: Policy) -> Result<Vec<Album>, LibError> {
+    if lib.music_from_card() {
+        if let Ok(Some(albums)) = lib.card_music(|card| Some(card.albums()).filter(|a| !a.is_empty())).await {
+            return Ok(albums);
+        }
+    }
     let page = 500;
     let mut all = Vec::new();
     for i in 0..40 {
-        let got = lib.clone().fetch_async(calls::album_list(AlbumListType::AlphabeticalByArtist, page, i * page), p).await?.value.album;
+        let got = match lib.clone().fetch_async(calls::album_list(AlbumListType::AlphabeticalByArtist, page, i * page), p).await {
+            Ok(fetched) => fetched.value.album,
+            Err(error @ (LibError::Offline | LibError::NotConfigured)) if i == 0 => {
+                if let Ok(Some(albums)) = lib.card_music(|card| Some(card.albums()).filter(|a| !a.is_empty())).await {
+                    return Ok(albums);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         let n = got.len();
         all.extend(got);
         if n < page as usize {
@@ -194,11 +208,20 @@ impl Source for Artist {
             let listed = lib.music_page(calls::artist(&self.id), p, move |card| card.artist(&id)).await?;
             let mut a = listed.value;
             a.album.sort_by(|x, y| y.year.cmp(&x.year).then_with(|| x.name.cmp(&y.name)));
-            // Top Songs is the server's; from the card, the artist is its albums.
             let mut rows = if listed.card { Vec::new() } else {
                 vec![Row::link("Top Songs", Dest::TopSongs { artist: self.name.clone() }).key("#top").artist_art(&a.artist)]
             };
-            rows.extend(album_rows(lib, a.album, false).await?);
+            rows.extend(album_rows(lib.clone(), a.album, false).await?);
+            if listed.card {
+                let id_songs = self.id.clone();
+                if let Ok(Some(songs)) = lib.card_music(move |card| {
+                    let s = card.artist_songs(&id_songs);
+                    (s.len() > 1).then_some(s)
+                }).await {
+                    rows.push(Row::new("Shuffle Downloaded", RowAction::Shuffle(Arc::new(songs))).key("#shuffle-downloaded"));
+                }
+            }
+            rows.push(Row::link("Artist Info", Dest::ArtistInfo { id: self.id.clone(), name: self.name.clone() }).key("#info"));
             Ok(rows)
         })
     }
@@ -427,7 +450,10 @@ impl Source for Playlists {
     }
     fn load(self: Arc<Self>, lib: Arc<Library>, p: Policy) -> RowsTask {
         Box::pin(async move {
-        let pls = lib.clone().fetch_async(calls::playlists(), p).await?.value.playlist;
+        let pls = lib.music_page(calls::playlists(), p, |card| {
+            let p = card.playlists();
+            (!p.is_empty()).then_some(subsonic::Playlists { playlist: p })
+        }).await?.value.playlist;
         let offline: std::collections::HashSet<String> = lib.offline_sets_async().await?
             .into_iter().filter(|s| s.kind == "playlist").map(|s| s.id).collect();
         Ok(pls
@@ -557,7 +583,10 @@ impl Source for Genres {
     fn empty(&self) -> &'static str { "No genres" }
     fn load(self: Arc<Self>, lib: Arc<Library>, p: Policy) -> RowsTask {
         Box::pin(async move {
-        let mut g = lib.fetch_async(calls::genres(), p).await?.value.genre;
+        let mut g = lib.music_page(calls::genres(), p, |card| {
+            let g = card.genres();
+            (!g.genre.is_empty()).then_some(g)
+        }).await?.value.genre;
         g.sort_by_key(|x| x.value.to_lowercase());
         Ok(g
             .iter()
@@ -583,10 +612,19 @@ impl Source for GenrePage {
     }
     fn load(self: Arc<Self>, lib: Arc<Library>, p: Policy) -> RowsTask {
         Box::pin(async move {
-            let albums = lib.clone()
-                .fetch_async(calls::album_list_filtered(AlbumListType::ByGenre, 500, 0, Some(&self.name), None), p).await?
-                .value
-                .album;
+            let genre_name = self.name.clone();
+            let listed = lib.music_page(
+                calls::album_list_filtered(AlbumListType::ByGenre, 500, 0, Some(&self.name), None),
+                p,
+                move |card| {
+                    let target = genre_name.to_lowercase();
+                    let albums: Vec<Album> = card.albums().into_iter()
+                        .filter(|a| a.genre.as_deref().is_some_and(|g| g.trim().to_lowercase() == target))
+                        .collect();
+                    (!albums.is_empty()).then_some(subsonic::AlbumList { album: albums })
+                },
+            ).await?;
+            let albums = listed.value.album;
             let mut rows = vec![Row::new(format!("Shuffle {}", self.name), RowAction::Cmd(CMD_SHUFFLE_GENRE)).key("#shuffle")];
             rows.extend(album_rows(lib, albums, true).await?);
             Ok(rows)
@@ -796,7 +834,10 @@ impl Source for Starred {
     }
     fn load(self: Arc<Self>, lib: Arc<Library>, p: Policy) -> RowsTask {
         Box::pin(async move {
-            let s = lib.clone().fetch_async(calls::starred(), p).await?.value;
+            let s = lib.music_page(calls::starred(), p, |card| {
+                let s = card.starred();
+                (!s.song.is_empty() || !s.album.is_empty() || !s.artist.is_empty()).then_some(s)
+            }).await?.value;
             self.rows(lib, s).await
         })
     }

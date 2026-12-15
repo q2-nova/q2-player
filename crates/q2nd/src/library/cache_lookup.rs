@@ -26,9 +26,35 @@ impl Library {
     }
     pub(crate) async fn local_ahead_ms_async(self: &Arc<Self>, queue: Arc<Vec<Song>>, index: usize, position_ms: u64, limit: usize) -> Result<u64, LibError> {
         let songs: Vec<Song> = queue.iter().skip(index).take(limit.saturating_add(1))
-            .take_while(|song| song.radio_url.is_none() && song.spoken.is_none() && song.duration > 0).cloned().collect();
+            .take_while(|song| song.radio_url.is_none() && song.duration > 0).cloned().collect();
         if songs.is_empty() { return Ok(0); }
-        let songs = Arc::new(songs);
+        if songs[0].spoken.is_some() {
+            let spoken: Vec<Song> = songs.into_iter().take_while(|s| s.spoken.is_some()).collect();
+            let spoken = Arc::new(spoken);
+            let tracks = spoken.clone();
+            let downloaded = self.db_run(move |blocking, db| {
+                Ok::<_, LibError>(tracks.iter().map(|song| {
+                    match song.spoken.as_ref().map(|s| &s.source) {
+                        Some(subsonic::SpokenSource::Local { relative_path }) => Some(PathBuf::from(relative_path)),
+                        Some(subsonic::SpokenSource::Audiobookshelf { .. }) => db.spoken_download(blocking, &song.id).ok().flatten(),
+                        _ => None,
+                    }
+                }).collect::<Vec<_>>())
+            }).await?;
+            let paths = self.paths.clone();
+            let present = crate::rt::spawn_blocking(move |blocking| {
+                downloaded.into_iter().map(|path| {
+                    path.and_then(|p| paths.media_path(&p)).and_then(|p| paths.locate(blocking, &p)).is_some()
+                }).collect::<Vec<_>>()
+            }).await.map_err(|_| LibError::Offline)?;
+            return Ok(spoken.iter().zip(present).take_while(|(_, ok)| *ok).enumerate().map(|(idx, (song, _))| {
+                let duration = u64::from(song.duration) * 1000;
+                if idx == 0 { duration.saturating_sub(position_ms) } else { duration }
+            }).sum());
+        }
+        let music: Vec<Song> = songs.into_iter().take_while(|song| song.spoken.is_none()).collect();
+        if music.is_empty() { return Ok(0); }
+        let songs = Arc::new(music);
         let quality = self.settings.read().unwrap().stream_quality;
         let local = self.local_files_async(songs.clone(), quality).await?;
         Ok(songs.iter().zip(local).take_while(|(_, local)| local.is_some()).enumerate().map(|(index, (song, _))| {

@@ -47,9 +47,13 @@ pub struct ArtistWithAlbums {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ArtistInfo {
+    pub biography: Option<String>,
+    pub music_brainz_id: Option<String>,
+    pub last_fm_url: Option<String>,
     pub small_image_url: Option<String>,
     pub medium_image_url: Option<String>,
     pub large_image_url: Option<String>,
+    pub similar_artist: Vec<Artist>,
 }
 
 impl ArtistInfo {
@@ -366,7 +370,7 @@ impl ScanStatus {
         Some(format!("{last}|{}|{}", self.count.unwrap_or(0), self.folder_count.unwrap_or(0)))
     }
 }
-impl Streamed for ArtistInfo {}
+streamed!(ArtistInfo { 0: "similarArtist" => similar_artist: Artist });
 impl Streamed for Song {}
 impl Streamed for LyricsList {}
 

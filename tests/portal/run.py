@@ -17,12 +17,6 @@ app-wheel          The App's Wi-Fi screen, a generated lease, wheel entry and an
                    uncached stream before and after admission (generated_delta_wheel_app_journey).
 app-saved          The same App journey with a generated account in config.toml's
                    [portal.delta] and Use Saved Account.
-phone-ap           q2-os's own phone test: the real access-point watcher with stand-in
-                   radio tools, a phone peer namespace and the helper's pairing page
-                   (submit, cancel and station change). Needs a q2-os checkout.
-app-phone          The same App journey with both QR screens, a phone peer on the
-                   temporary access point, a transient failure, Retry and the prepared
-                   account. Needs a q2-os checkout for the access-point watcher.
 
 The result is OUT/result.json; OUT/summary.md is a table of the journeys.
 """
@@ -38,8 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
 
 JOURNEYS = ('guest-boingo', 'guest-long-terms', 'delta-ordinary', 'delta-video',
-            'wheel-supervisor', 'app-wheel', 'app-saved', 'phone-ap', 'app-phone')
-NEEDS_OS = ('phone-ap', 'app-phone')
+            'wheel-supervisor', 'app-wheel', 'app-saved')
+NEEDS_OS = ()
 GENERATED_WIFI = f'''#!/bin/sh
 # Generated Wi-Fi helper: `up` associates, `dhcp` and `renew` lease {common.IP}.
 set -eu
@@ -50,9 +44,9 @@ dhcp|renew) ip addr replace {common.IP}/32 dev wlan0; : > /fixture/lifecycle/lea
 esac
 '''
 PASS_MARKERS = {'wheel-supervisor': 'Q2_GENERATED_WHEEL_SUPERVISOR_PASS',
-                'app-wheel': 'Q2_GENERATED_WHEEL_APP_PASS', 'app-saved': 'Q2_GENERATED_WHEEL_APP_PASS', 'app-phone': 'Q2_GENERATED_PHONE_APP_PASS'}
+                'app-wheel': 'Q2_GENERATED_WHEEL_APP_PASS', 'app-saved': 'Q2_GENERATED_WHEEL_APP_PASS'}
 SCENARIOS = {'wheel-supervisor': ['cancel', 'challenge', 'success', 'video_admitted', 'video_gated'],
-             'app-wheel': ['wheel-with-media'], 'app-saved': ['saved-with-media'], 'app-phone': ['phone-prepared-retry-with-media']}
+             'app-wheel': ['wheel-with-media'], 'app-saved': ['saved-with-media']}
 
 
 def guest(name, out, inputs):
@@ -73,20 +67,6 @@ def delta(name, out, inputs):
     return rc == 0 and result['passed'], {'cases': [case['case'] for case in result['iterations']]}
 
 
-def phone_ap(name, out, inputs):
-    out.mkdir(parents=True)
-    with (out / 'run.log').open('x') as log:
-        try:
-            rc = subprocess.run([sys.executable, inputs['os_repo'] / 'os/test_portal_phone.py',
-                                 '--binary', inputs['production']], stdout=log, stderr=subprocess.STDOUT,
-                                timeout=90).returncode
-        except subprocess.TimeoutExpired:
-            log.write('phone access-point test timed out\n')
-            rc = 124
-    cases = [line.split(':')[0] for line in (out / 'run.log').read_text().splitlines() if line.endswith(': passed')]
-    return rc == 0 and cases == ['submit', 'cancel', 'station-change'], {'cases': cases}
-
-
 def venue(name, out, inputs):
     out.mkdir(parents=True)
     lifecycle = out / 'lifecycle'
@@ -101,21 +81,13 @@ def venue(name, out, inputs):
     hosts = common.hosts(out, common.PORTAL, common.SIGNIN, common.PROBE)
     status = common.supplicant_status(out, 'DeltaWiFi.com')
     caps = ['CAP_NET_ADMIN', 'CAP_NET_RAW', 'CAP_NET_BIND_SERVICE']
-    if name == 'app-phone':
-        caps.append('CAP_SYS_ADMIN')
     argv = common.sandbox(caps=caps)
     pairs = [(hosts, '/etc/hosts'), (status, '/usr/sbin/wpa_cli'), (wifi, '/fixture/generated-wifi'),
              (common.HERE, '/fixture/portal'), (common.HERE / 'delta_venue.py', '/fixture/venue.py'),
              (inputs['certificate'], '/fixture/server.pem'), (inputs['key'], '/fixture/server.key'),
              (inputs['player_test'], '/fixture/player-test'), (media / 'tone.wav', '/fixture/tone.wav')]
-    if name == 'app-phone':
-        os_repo = inputs['os_repo']
-        pairs += [(os_repo / 'os', '/fixture/os'),
-                  (os_repo / 'os/install/integration/usr/libexec/q2-network/portal-phone-ap', '/fixture/portal-phone-ap'),
-                  (inputs['fixture'], '/fixture/fixture-helper')]
-    else:
-        argv += ['--tmpfs', '/usr/libexec', '--dir', '/usr/libexec/q2-network']
-        pairs.append((inputs['fixture'], common.HELPER))
+    argv += ['--tmpfs', '/usr/libexec', '--dir', '/usr/libexec/q2-network']
+    pairs.append((inputs['fixture'], common.HELPER))
     if Path('/usr/share/alsa/alsa.conf').is_file():
         argv += ['--setenv', 'ALSA_CONFIG_PATH', '/usr/share/alsa/alsa.conf']
     common.bind(argv, pairs, writable=[(lifecycle, '/fixture/lifecycle')])
@@ -123,7 +95,7 @@ def venue(name, out, inputs):
              '--setenv', 'Q2ND_WPA_CTRL', '/run/generated-wpa',
              '--setenv', 'Q2_GENERATED_TEST_ROOT', '/fixture/lifecycle/data',
              '/usr/bin/python3', '/fixture/venue.py', {'wheel-supervisor': 'supervisor', 'app-wheel': 'wheel',
-                                                       'app-saved': 'saved', 'app-phone': 'phone'}[name]]
+                                                       'app-saved': 'saved'}[name]]
     log = out / 'run.log'
     with log.open('x') as stream:
         try:
@@ -144,7 +116,7 @@ def venue(name, out, inputs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--out', type=Path, required=True, help='fresh directory under build/')
-    parser.add_argument('--os-repo', type=Path, help='q2-os checkout for app-phone (skipped without it)')
+    parser.add_argument('--os-repo', type=Path, help='unused; kept for compatibility')
     parser.add_argument('--target-dir', type=Path, default=common.ROOT / 'target')
     parser.add_argument('--only', choices=JOURNEYS, action='append', help='run only these journeys')
     parser.add_argument('--known-issue', choices=JOURNEYS, action='append', default=[],
@@ -154,9 +126,7 @@ def main():
     if not out.is_relative_to(common.ROOT / 'build'):
         parser.error('--out belongs under build/')
     out.mkdir(parents=True, exist_ok=False)
-    selected = args.only or [name for name in JOURNEYS if name not in NEEDS_OS or args.os_repo]
-    if set(selected) & set(NEEDS_OS) and not args.os_repo:
-        parser.error('phone-ap and app-phone need --os-repo')
+    selected = args.only or list(JOURNEYS)
 
     started = time.monotonic()
     with (out / 'build.log').open('wb') as log:
@@ -171,7 +141,7 @@ def main():
         print(f'== {name}', flush=True)
         begun = time.monotonic()
         runner = (guest if name.startswith('guest') else delta if name.startswith('delta')
-                  else phone_ap if name == 'phone-ap' else venue)
+                  else venue)
         try:
             passed, detail = runner(name, out / name, inputs)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

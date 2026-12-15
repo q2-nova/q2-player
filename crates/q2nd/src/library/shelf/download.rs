@@ -64,7 +64,7 @@ pub(super) fn start(lib:&Arc<Library>) {
         loop {
             tokio::select! { ()=queue.wake.notified()=>{}, ()=tokio::time::sleep(std::time::Duration::from_secs(15))=>{} }
             let Some(lib)=weak.upgrade() else {break};
-            if lib.offline_mode() || lib.downloads.is_paused() {continue;}
+            if lib.offline_mode() || lib.radio_dozing() || lib.downloads.is_paused() {continue;}
             // Configuration may hold the shelf lock while acquiring the file
             // gate. Snapshot on a finite worker before taking that gate.
             let owner=lib.clone();

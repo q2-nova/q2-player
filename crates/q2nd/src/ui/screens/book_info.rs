@@ -204,11 +204,17 @@ impl Screen for BookInfoScreen {
                 self.error = None;
             }
             Err(error) => {
-                // Plain words on screen, the fixed code in the report (UX-006).
-                self.error = Some(crate::ux::present_in(&error.to_string(), crate::ux::Journey::OpenInfo));
-                self.text.reset_scroll(); // A failed refresh must be visible even deep in a summary.
-                // Under the failure, what the sync stored (UXI-016).
-                if self.info.is_none() { self.info = data.synced; }
+                // If synced/cached local book info is available, show it cleanly
+                // without blocking Center-to-Play behind a network error.
+                if let Some(synced) = data.synced {
+                    self.info = Some(synced);
+                    self.error = None;
+                } else if self.info.is_some() {
+                    self.error = None;
+                } else {
+                    self.error = Some(crate::ux::present_in(&error.to_string(), crate::ux::Journey::OpenInfo));
+                    self.text.reset_scroll();
+                }
             }
         }
         self.text.relayout();

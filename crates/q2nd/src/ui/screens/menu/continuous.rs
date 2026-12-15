@@ -81,7 +81,7 @@ impl Menu {
             let work = async move {
                 if lib.client_generation() != account { return; }
                 let cached = source.clone().window_page(lib.clone(), page, Policy::CacheOnly).await;
-                if lib.offline_mode() {
+                if lib.offline_mode() || lib.transport_down() {
                     reply.send(WindowLoaded { token: request.token, account, rows: cached, final_reply: true });
                     return;
                 }
@@ -126,7 +126,7 @@ impl Menu {
             let work = async move {
                 let result = async {
                     let Some((target, label)) = source.clone().alphabet_jump(lib.clone(), position, delta).await? else { return Ok(None); };
-                    let policy = if lib.offline_mode() { Policy::CacheOnly } else { Policy::NetworkOnly };
+                    let policy = if lib.offline_mode() || lib.transport_down() { Policy::CacheOnly } else { Policy::NetworkOnly };
                     let page = source.window_page(lib, target / 100, policy).await?;
                     Ok(Some((target, label, page)))
                 }.await;

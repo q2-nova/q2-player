@@ -208,7 +208,7 @@ fn collecting_credentials_requires_a_valid_ordinary_prompt() {
         vec![
             basic_device(),
             flight_details(),
-            state("IS_USER_REMEMBERED"),
+            state("UNKNOWN_CHALLENGE"),
         ],
         vec![
             basic_device(),
@@ -245,7 +245,7 @@ fn collecting_credentials_requires_a_valid_ordinary_prompt() {
 #[test]
 fn refuses_interaction_and_foreign_origin() {
     for first in [
-        state("IS_USER_REMEMBERED"),
+        state("UNKNOWN_CHALLENGE"),
         state("MFA_REQUIRED"),
         response(json!({
             "id": "//other.example/", "status": "USERNAME_PASSWORD_REQUIRED"

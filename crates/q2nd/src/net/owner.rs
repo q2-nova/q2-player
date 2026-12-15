@@ -71,6 +71,9 @@ pub(super) enum Cmd {
     Wake,
     /// Keep this boot marker in step with each request.
     Autostart(PathBuf),
+    /// Quiesce helper/supplicant operations across system sleep.
+    Suspend { reply: oneshot::Sender<()> },
+    Resume,
 }
 
 pub(super) fn log_doze(on: bool) {
@@ -373,6 +376,9 @@ pub(super) struct Owner<B: Backend> {
     /// Boot marker writes waiting, each with the request it answers.
     markers: VecDeque<(bool, oneshot::Sender<()>)>,
     marking: Option<(Pin<Box<dyn Future<Output = ()> + Send>>, oneshot::Sender<()>)>,
+    /// True while system sleep owns /run/q2-network/control.lock.
+    paused: bool,
+    pause_reply: Option<oneshot::Sender<()>>,
 }
 
 /// Why the task woke.
@@ -404,7 +410,7 @@ impl<B: Backend> Owner<B> {
     pub fn new(backend: B, shared: Arc<Shared>, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         Owner { backend: Arc::new(backend), radio: Radio::new(shared.clone()), shared, notify, queue: VecDeque::new(), running: None,
             monitor: Some(Monitor::new()), observe_due: true, observe_first: false, action: false, deadline: None, scans: Vec::new(), scan_events: 0,
-            autostart: None, markers: VecDeque::new(), marking: None }
+            autostart: None, markers: VecDeque::new(), marking: None, paused: false, pause_reply: None }
     }
 
     /// Runs until the handle is dropped.
@@ -459,6 +465,19 @@ impl<B: Backend> Owner<B> {
             }
             Cmd::Wake => self.observe_due = true,
             Cmd::Autostart(path) => self.autostart = Some(path),
+            Cmd::Suspend { reply } => {
+                self.paused = true;
+                if self.running.is_none() {
+                    let _ = reply.send(());
+                } else {
+                    self.pause_reply = Some(reply);
+                }
+            }
+            Cmd::Resume => {
+                self.paused = false;
+                if let Some(reply) = self.pause_reply.take() { let _ = reply.send(()); }
+                self.observe_due = true;
+            }
         }
     }
 
@@ -476,6 +495,12 @@ impl<B: Backend> Owner<B> {
                 let backend = self.backend.clone();
                 self.marking = Some((Box::pin(async move { backend.sync_marker(path, wanted).await }), reply));
             }
+        }
+        if self.paused {
+            if self.running.is_none() {
+                if let Some(reply) = self.pause_reply.take() { let _ = reply.send(()); }
+            }
+            return;
         }
         if self.running.is_none() && self.observe_first {
             self.observe_first = false;

@@ -980,7 +980,6 @@ Back → `Connections`; long Center → `same screen`.
 | Wi-Fi | On | `command 1` | Wi-Fi; request Wi-Fi false | — | Connections |
 | Connected To |  | `information` | passive row | — | — |
 | Wi-Fi Sign-In |  | `command 4` | Wi-Fi Sign-In | — | Wi-Fi |
-| Prepare Delta Sign-In |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
 | Forget This Network… |  | `command 3` | Forget Network? | — | Wi-Fi |
 | Scan |  | `command 2` | Wi-Fi; toast "Scanning…" | — | Connections |
 | Simulator | Strong | `command 100` | Wi-Fi; toast "Joining Simulator" | — | Connections |
@@ -1001,31 +1000,6 @@ Back → `Wi-Fi`; long Center → `same screen`.
 | Long Center | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel +1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel −1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In
-
-Runtime screen: `Prepare Delta Sign-In`; control: `list`; script control settled: `true`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
-| --- | --- | --- | --- | --- | --- |
-| Start Phone Setup |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In → Start Phone Setup
-
-Runtime screen: `Prepare Delta Sign-In`; control: `Portal Status`; script control settled: `false`.
-
-State: `Loading`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Actual widget event | Result | Observed control state | Back after event |
-| --- | --- | --- | --- |
-| Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Long Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel +1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel −1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
 
 ### Q2 → Settings → Connections → Wi-Fi → Forget This Network…
 
@@ -1629,6 +1603,7 @@ Back → `Now Playing`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Top Songs |  | `TopSongs { artist: "Generated Artist" }` | Top Songs: Generated Artist | — | Generated Artist |
 | Generated Album |  | `Album { id: "fixture-album", name: "Generated Album" }` | Generated Album | Generated Album | Generated Artist |
+| Artist Info |  | `ArtistInfo { id: "fixture-artist", name: "Generated Artist" }` | Generated Artist · Info | — | Generated Artist |
 
 Traversal bound reached; deeper paths are not covered by this fixture.
 
@@ -1713,7 +1688,23 @@ Back → `Artists`; long Center → `Artists`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Love Artist |  | `command 0` | Artists | Artists | Music |
+| Artist Info |  | `command 0` | Generated Artist · Info | Artists | Artists |
+| Love Artist |  | `command 1` | Artists | Artists | Music |
+
+### Q2 → Music → Artists → long Center → Artist Info
+
+Runtime screen: `Generated Artist · Info`; control: `ArtistInfoScreen`; script control settled: `false`.
+
+State: `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]`.
+
+Back → `Artists`; long Center → `same screen`.
+
+| Actual widget event | Result | Observed control state | Back after event |
+| --- | --- | --- | --- |
+| Center | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
+| Long Center | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
+| Wheel +1 | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
+| Wheel −1 | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
 
 ### Q2 → Music → Albums
 
@@ -2466,7 +2457,6 @@ Back → `Connections`; long Center → `same screen`.
 | Wi-Fi | On | `command 1` | Wi-Fi; request Wi-Fi false | — | Connections |
 | Connected To |  | `information` | passive row | — | — |
 | Wi-Fi Sign-In |  | `command 4` | Wi-Fi Sign-In | — | Wi-Fi |
-| Prepare Delta Sign-In |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
 | Forget This Network… |  | `command 3` | Forget Network? | — | Wi-Fi |
 | Scan |  | `command 2` | Wi-Fi; toast "Scanning…" | — | Connections |
 | Simulator | Strong | `command 100` | Wi-Fi; toast "Joining Simulator" | — | Connections |
@@ -2487,31 +2477,6 @@ Back → `Wi-Fi`; long Center → `same screen`.
 | Long Center | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel +1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel −1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In
-
-Runtime screen: `Prepare Delta Sign-In`; control: `list`; script control settled: `true`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
-| --- | --- | --- | --- | --- | --- |
-| Start Phone Setup |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In → Start Phone Setup
-
-Runtime screen: `Prepare Delta Sign-In`; control: `Portal Status`; script control settled: `false`.
-
-State: `Loading`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Actual widget event | Result | Observed control state | Back after event |
-| --- | --- | --- | --- |
-| Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Long Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel +1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel −1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
 
 ### Q2 → Settings → Connections → Wi-Fi → Forget This Network…
 
@@ -3384,6 +3349,7 @@ Back → `Generated Album`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Top Songs |  | `TopSongs { artist: "Generated Artist" }` | Top Songs: Generated Artist | — | Generated Artist |
 | Generated Album |  | `Album { id: "fixture-album", name: "Generated Album" }` | Generated Album | Generated Album | Generated Artist |
+| Artist Info |  | `ArtistInfo { id: "fixture-artist", name: "Generated Artist" }` | Generated Artist · Info | — | Generated Artist |
 
 Traversal bound reached; deeper paths are not covered by this fixture.
 
@@ -3395,7 +3361,8 @@ Back → `Generated Album`; long Center → `Generated Album`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Love Artist |  | `command 0` | Generated Album | Generated Album | Generated Playlist |
+| Artist Info |  | `command 0` | Generated Artist · Info | Generated Album | Generated Album |
+| Love Artist |  | `command 1` | Generated Album | Generated Album | Generated Playlist |
 
 Traversal bound reached; deeper paths are not covered by this fixture.
 
@@ -4413,7 +4380,6 @@ Back → `Connections`; long Center → `same screen`.
 | Wi-Fi | On | `command 1` | Wi-Fi; request Wi-Fi false | — | Connections |
 | Connected To |  | `information` | passive row | — | — |
 | Wi-Fi Sign-In |  | `command 4` | Wi-Fi Sign-In | — | Wi-Fi |
-| Prepare Delta Sign-In |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
 | Forget This Network… |  | `command 3` | Forget Network? | — | Wi-Fi |
 | Scan |  | `command 2` | Wi-Fi; toast "Scanning…" | — | Connections |
 | Simulator | Strong | `command 100` | Wi-Fi; toast "Joining Simulator" | — | Connections |
@@ -4434,31 +4400,6 @@ Back → `Wi-Fi`; long Center → `same screen`.
 | Long Center | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel +1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel −1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In
-
-Runtime screen: `Prepare Delta Sign-In`; control: `list`; script control settled: `true`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
-| --- | --- | --- | --- | --- | --- |
-| Start Phone Setup |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In → Start Phone Setup
-
-Runtime screen: `Prepare Delta Sign-In`; control: `Portal Status`; script control settled: `false`.
-
-State: `Loading`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Actual widget event | Result | Observed control state | Back after event |
-| --- | --- | --- | --- |
-| Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Long Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel +1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel −1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
 
 ### Q2 → Settings → Connections → Wi-Fi → Forget This Network…
 
@@ -5100,6 +5041,7 @@ Back → `Generated Album`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Top Songs |  | `TopSongs { artist: "Generated Artist" }` | Top Songs: Generated Artist | — | Generated Artist |
 | Generated Album |  | `Album { id: "fixture-album", name: "Generated Album" }` | Generated Album | Generated Album | Generated Artist |
+| Artist Info |  | `ArtistInfo { id: "fixture-artist", name: "Generated Artist" }` | Generated Artist · Info | — | Generated Artist |
 
 Traversal bound reached; deeper paths are not covered by this fixture.
 
@@ -5111,7 +5053,8 @@ Back → `Generated Album`; long Center → `Generated Album`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Love Artist |  | `command 0` | Generated Album | Generated Album | Generated Playlist |
+| Artist Info |  | `command 0` | Generated Artist · Info | Generated Album | Generated Album |
+| Love Artist |  | `command 1` | Generated Album | Generated Album | Generated Playlist |
 
 Traversal bound reached; deeper paths are not covered by this fixture.
 
@@ -6763,7 +6706,6 @@ Back → `Connections`; long Center → `same screen`.
 | Wi-Fi | On | `command 1` | Wi-Fi; request Wi-Fi false | — | Connections |
 | Connected To |  | `information` | passive row | — | — |
 | Wi-Fi Sign-In |  | `command 4` | Wi-Fi Sign-In | — | Wi-Fi |
-| Prepare Delta Sign-In |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
 | Forget This Network… |  | `command 3` | Forget Network? | — | Wi-Fi |
 | Scan |  | `command 2` | Wi-Fi; toast "Scanning…" | — | Connections |
 | Simulator | Strong | `command 100` | Wi-Fi; toast "Joining Simulator" | — | Connections |
@@ -6784,31 +6726,6 @@ Back → `Wi-Fi`; long Center → `same screen`.
 | Long Center | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel +1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel −1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In
-
-Runtime screen: `Prepare Delta Sign-In`; control: `list`; script control settled: `true`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
-| --- | --- | --- | --- | --- | --- |
-| Start Phone Setup |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In → Start Phone Setup
-
-Runtime screen: `Prepare Delta Sign-In`; control: `Portal Status`; script control settled: `false`.
-
-State: `Loading`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Actual widget event | Result | Observed control state | Back after event |
-| --- | --- | --- | --- |
-| Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Long Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel +1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel −1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
 
 ### Q2 → Settings → Connections → Wi-Fi → Forget This Network…
 
@@ -7481,6 +7398,7 @@ Back → `Now Playing`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Top Songs |  | `TopSongs { artist: "Generated Artist" }` | Top Songs: Generated Artist | — | Generated Artist |
 | Generated Album |  | `Album { id: "fixture-album", name: "Generated Album" }` | Generated Album | Generated Album | Generated Artist |
+| Artist Info |  | `ArtistInfo { id: "fixture-artist", name: "Generated Artist" }` | Generated Artist · Info | — | Generated Artist |
 
 Traversal bound reached; deeper paths are not covered by this fixture.
 
@@ -7565,7 +7483,23 @@ Back → `Artists`; long Center → `Artists`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Love Artist |  | `command 0` | Artists | Artists | Music |
+| Artist Info |  | `command 0` | Generated Artist · Info | Artists | Artists |
+| Love Artist |  | `command 1` | Artists | Artists | Music |
+
+### Q2 → Music → Artists → long Center → Artist Info
+
+Runtime screen: `Generated Artist · Info`; control: `ArtistInfoScreen`; script control settled: `false`.
+
+State: `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]`.
+
+Back → `Artists`; long Center → `same screen`.
+
+| Actual widget event | Result | Observed control state | Back after event |
+| --- | --- | --- | --- |
+| Center | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
+| Long Center | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
+| Wheel +1 | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
+| Wheel −1 | Generated Artist · Info | `id=fixture-artist;loading=true;error=false;scroll=0;lines=[]` | Artists |
 
 ### Q2 → Music → Albums
 
@@ -8318,7 +8252,6 @@ Back → `Connections`; long Center → `same screen`.
 | Wi-Fi | On | `command 1` | Wi-Fi; request Wi-Fi false | — | Connections |
 | Connected To |  | `information` | passive row | — | — |
 | Wi-Fi Sign-In |  | `command 4` | Wi-Fi Sign-In | — | Wi-Fi |
-| Prepare Delta Sign-In |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
 | Forget This Network… |  | `command 3` | Forget Network? | — | Wi-Fi |
 | Scan |  | `command 2` | Wi-Fi; toast "Scanning…" | — | Connections |
 | Simulator | Strong | `command 100` | Wi-Fi; toast "Joining Simulator" | — | Connections |
@@ -8339,31 +8272,6 @@ Back → `Wi-Fi`; long Center → `same screen`.
 | Long Center | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel +1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
 | Wheel −1 | Wi-Fi Sign-In | `Loading` | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In
-
-Runtime screen: `Prepare Delta Sign-In`; control: `list`; script control settled: `true`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
-| --- | --- | --- | --- | --- | --- |
-| Start Phone Setup |  | `command 5` | Prepare Delta Sign-In | — | Wi-Fi |
-
-### Q2 → Settings → Connections → Wi-Fi → Prepare Delta Sign-In → Start Phone Setup
-
-Runtime screen: `Prepare Delta Sign-In`; control: `Portal Status`; script control settled: `false`.
-
-State: `Loading`.
-
-Back → `Wi-Fi`; long Center → `same screen`.
-
-| Actual widget event | Result | Observed control state | Back after event |
-| --- | --- | --- | --- |
-| Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Long Center | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel +1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
-| Wheel −1 | Prepare Delta Sign-In | `Loading` | Wi-Fi |
 
 ### Q2 → Settings → Connections → Wi-Fi → Forget This Network…
 
@@ -8886,17 +8794,12 @@ Generated ABS records are parsed by the production client and cache. These offli
 | Books → All Books → Generated Book | 3 | Book Info / BookInfoScreen | Generated Book / Opening (pending) | All Books | Generated Book |
 | Podcasts → Latest Episodes → Generated Episode | 3 | Generated Episode / Opening | Already Opening (direct episode play) | Latest Episodes | Generated Episode |
 
-## Wi-Fi sign-in and Delta account preparation
+## Wi-Fi sign-in
 
-Generated lease and portal states drive the actual Wi-Fi screen and wheel controls. These probes cover the conditional controls, their immediate actions and Back. They do not connect a phone, reach a live provider or check media throughput.
+Generated lease and portal states drive the actual Wi-Fi screen and wheel controls. These probes cover the conditional controls, their immediate actions and Back. They do not reach a live provider or check media throughput.
 
 | Flow | Observed control | Wheel, Center or Back result |
 | --- | --- | --- |
-| Delta account prep without an address | Start Phone Setup → Wi-Fi QR | Center shows Setup QR; Center returns to the Wi-Fi QR; Back cancels and returns to Wi-Fi |
-| Account received | Account Ready | Done returns to Wi-Fi and retains the prepared account |
 | Guest agreement | Wi-Fi Sign-In → Terms & Conditions apply / Agree | Agree is selected immediately. Long Center leaves the prompt open. Back cancels and returns to Wi-Fi |
 | Guest agreement acceptance | Agree | Unverified access offers Retry. Verified access shows Internet Available |
-| Delta phone entry | Enter Details on Phone / Enter SkyMiles Details | Back cancels setup. A fresh check restores the Delta choices on the same network |
-| Account received during Delta sign-in | Done | Rechecks the current link. The prepared account stays available, and its sign-in action appears only after a Delta check |
-| Delta direct sign-in | SkyMiles Account → SkyMiles Password | The helper checks first. Only its credentials request opens the wheel editor. Return cancels and rechecks Delta Wi-Fi |
-| Delta prepared-account sign-in | Use Prepared Account | Center rechecks a newly published lease without consuming the account. After Delta is verified, Center begins sign-in. Back before the password prompt returns to Wi-Fi and keeps the account ready |
+| Delta direct sign-in | SkyMiles Account → SkyMiles Password | The helper checks first. Account is unmasked; password is masked. Return cancels and rechecks Delta Wi-Fi |

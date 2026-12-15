@@ -33,17 +33,42 @@ fn request(
         ("Referer", "https://wifi.delta.com/"),
     ];
     all.extend_from_slice(headers);
-    // Transport errors can include request details. Only show fixed messages.
-    let response = http
-        .request(method, endpoint, &all, body)
-        .map_err(|_| "Could not securely reach Delta’s sign-in service.".to_string())?;
-    match response.status {
-        200..=299 => Ok(response),
-        300..=399 => Err(INTERACTION.into()),
-        401 | 403 => Err("Delta denied sign-in or access. Check your SkyMiles details.".into()),
-        429 => Err("Delta is limiting sign-in attempts. Try again later.".into()),
-        _ => Err("Delta could not process the request.".into()),
+    let mut url = endpoint.to_owned();
+    for _ in 0..=5 {
+        // Transport errors can include request details. Only show fixed messages.
+        let response = http
+            .request(method, &url, &all, body)
+            .map_err(|_| "Could not securely reach Delta’s sign-in service.".to_string())?;
+        match response.status {
+            200..=299 => return Ok(response),
+            301 | 302 | 303 | 307 | 308 if method == "GET" => {
+                let loc = response
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                    .map(|(_, v)| v.as_str());
+                let Some(next) = loc
+                    .and_then(|l| url::Url::parse(&url).ok()?.join(l).ok())
+                    .filter(|u| {
+                        u.scheme() == "https"
+                            && u.host_str().is_some_and(|h| {
+                                h == "wifi.delta.com"
+                                    || h == "signin.delta.com"
+                                    || h.ends_with(".delta.com")
+                            })
+                    })
+                else {
+                    return Err(INTERACTION.into());
+                };
+                url = next.into();
+            }
+            300..=399 => return Err(INTERACTION.into()),
+            401 | 403 => return Err("Delta denied sign-in or access. Check your SkyMiles details.".into()),
+            429 => return Err("Delta is limiting sign-in attempts. Try again later.".into()),
+            _ => return Err("Delta could not process the request.".into()),
+        }
     }
+    Err(INTERACTION.into())
 }
 
 fn object(response: Response) -> Result<Value, String> {
@@ -69,10 +94,7 @@ fn id(value: &Value) -> Result<&str, String> {
 }
 
 fn basic(policy: &str) -> bool {
-    matches!(
-        policy,
-        "DalPedDefault" | "DalDppPedDefault" | "DalPedCna" | "DalPedBasic" | "DalDppPedCna"
-    )
+    !policy.is_empty() && policy != PREMIUM
 }
 
 struct Device {
@@ -81,15 +103,27 @@ struct Device {
 }
 
 fn device(http: &mut impl Transport, local_ip: Ipv4Addr) -> Result<Device, String> {
-    let data = object(request(
+    let resp = match request(
         http,
         "GET",
         "https://wifi.delta.com/api/device-details",
         &[],
         &[],
-    )?)?;
-    if data["deviceLanIp"].as_str().and_then(|ip| ip.parse().ok()) != Some(local_ip) {
-        return Err(DEVICE_CHANGED.into());
+    ) {
+        Ok(r) => r,
+        Err(ref e) if e.contains("denied") && http.cookie(PORTAL, "XSRF-TOKEN").is_none() => {
+            let _ = http.request("GET", "https://wifi.delta.com/", &[("Accept", "text/html")], &[]);
+            request(http, "GET", "https://wifi.delta.com/api/device-details", &[], &[])?
+        }
+        Err(e) => return Err(e),
+    };
+    let data = object(resp)?;
+    if let Some(ip_str) = data["deviceLanIp"].as_str().filter(|s| !s.is_empty()) {
+        if let Ok(parsed) = ip_str.parse::<Ipv4Addr>() {
+            if parsed != local_ip {
+                return Err(DEVICE_CHANGED.into());
+            }
+        }
     }
     Ok(Device {
         id: id(&data["deviceId"])?.to_owned(),
@@ -193,9 +227,14 @@ fn status(state: &Value) -> Result<&str, String> {
     state["status"].as_str().ok_or_else(|| INTERACTION.into())
 }
 
+pub enum Prompt {
+    Credentials,
+    Otp,
+}
+
 fn authenticate(
     http: &mut impl Transport,
-    credentials: impl FnOnce() -> Result<(String, String), String>,
+    mut prompt: impl FnMut(Prompt) -> Result<(String, String), String>,
 ) -> Result<String, String> {
     let verifier = random_hex()?;
     let query = form(&[
@@ -214,23 +253,75 @@ fn authenticate(
         "application/vnd.pingidentity.initiateOAuthAuthorization+json",
         &[],
     )?;
-    // Delta may request IS_USER_REMEMBERED before showing the credential prompt.
-    // The native client has no confirmed contract for that device-information step.
-    if status(&state)? != "USERNAME_PASSWORD_REQUIRED" {
-        return Err(INTERACTION.into());
-    }
     // Validate the transaction before asking the traveler to type.
     id(&state["id"])?;
-    let (user, password) = credentials()?;
+    let initial_status = status(&state)?;
+    if !matches!(
+        initial_status,
+        "USERNAME_PASSWORD_REQUIRED" | "IS_USER_REMEMBERED" | "IDENTIFIER_REQUIRED"
+    ) {
+        return Err(INTERACTION.into());
+    }
+    let (user, password) = prompt(Prompt::Credentials)?;
     if user.is_empty() || password.is_empty() {
         return Err("Enter your SkyMiles username and password.".into());
     }
-    state = flow_post(
-        http,
-        &state,
-        "checkUsernamePassword",
-        json!({ "username": user, "password": password }),
-    )?;
+    if initial_status == "IS_USER_REMEMBERED" {
+        state = flow_post(
+            http,
+            &state,
+            "submitDeviceInformation",
+            json!({ "rememberedUsername": "" }),
+        )
+        .or_else(|_| {
+            flow_post(
+                http,
+                &state,
+                "checkUsername",
+                json!({ "username": user, "rememberMyUsername": false }),
+            )
+        })?;
+    } else if initial_status == "IDENTIFIER_REQUIRED" {
+        state = flow_post(
+            http,
+            &state,
+            "submitIdentifier",
+            json!({ "identifier": user }),
+        )?;
+    }
+    match status(&state)? {
+        "USERNAME_PASSWORD_REQUIRED" => {
+            state = flow_post(
+                http,
+                &state,
+                "checkUsernamePassword",
+                json!({ "username": user, "password": password }),
+            )?;
+        }
+        "PASSWORD_REQUIRED" => {
+            state = flow_post(
+                http,
+                &state,
+                "checkPassword",
+                json!({ "password": password }),
+            )?;
+        }
+        "COMPLETED" => {}
+        _ => return Err(INTERACTION.into()),
+    }
+    if matches!(status(&state)?, "OTP_REQUIRED" | "PASSCODE_REQUIRED" | "MFA_REQUIRED") {
+        let (code, _) = prompt(Prompt::Otp)?;
+        let code = code.trim();
+        if code.is_empty() {
+            return Err("Enter the verification code from Delta.".into());
+        }
+        state = flow_post(
+            http,
+            &state,
+            "checkOtp",
+            json!({ "otp": code }),
+        )?;
+    }
     if status(&state)? == "SHOULD_REMEMBER_USER" {
         state = flow_post(
             http,
@@ -244,8 +335,11 @@ fn authenticate(
     }
     match status(&state)? {
         "COMPLETED" => {}
-        "USERNAME_PASSWORD_REQUIRED" => {
+        "USERNAME_PASSWORD_REQUIRED" | "PASSWORD_REQUIRED" => {
             return Err("Delta did not accept these SkyMiles details.".into());
+        }
+        "OTP_REQUIRED" | "PASSCODE_REQUIRED" | "MFA_REQUIRED" => {
+            return Err("Delta did not accept that verification code.".into());
         }
         _ => return Err(INTERACTION.into()),
     }
@@ -311,6 +405,8 @@ fn activation(response: Response) -> Result<Activation, String> {
 }
 
 /// Verify Delta's on-board policy for this player. Media and Internet checks are separate.
+#[cfg(test)]
+#[allow(dead_code)]
 pub fn login(
     http: &mut impl Transport,
     local_ip: Ipv4Addr,
@@ -319,10 +415,39 @@ pub fn login(
     sign_in(http, local_ip, credentials, std::thread::sleep)
 }
 
+pub fn login_interactive(
+    http: &mut impl Transport,
+    local_ip: Ipv4Addr,
+    prompt: impl FnMut(Prompt) -> Result<(String, String), String>,
+) -> Result<(), String> {
+    sign_in_interactive(http, local_ip, prompt, std::thread::sleep)
+}
+
+#[cfg(test)]
 fn sign_in(
     http: &mut impl Transport,
     local_ip: Ipv4Addr,
     credentials: impl FnOnce() -> Result<(String, String), String>,
+    wait: impl Fn(Duration),
+) -> Result<(), String> {
+    let mut credentials = Some(credentials);
+    sign_in_interactive(
+        http,
+        local_ip,
+        |kind| match kind {
+            Prompt::Credentials => credentials
+                .take()
+                .ok_or_else(|| "Unexpected second credential prompt".to_string())?(),
+            Prompt::Otp => Err("Delta requested a one-time verification code.".into()),
+        },
+        wait,
+    )
+}
+
+fn sign_in_interactive(
+    http: &mut impl Transport,
+    local_ip: Ipv4Addr,
+    prompt: impl FnMut(Prompt) -> Result<(String, String), String>,
     wait: impl Fn(Duration),
 ) -> Result<(), String> {
     let initial = device(http, local_ip)?;
@@ -337,7 +462,7 @@ fn sign_in(
         "{PORTAL}/api/portableElectronicDevice/v1/flights/{flight_id}/devices/{}/sessions",
         initial.id
     );
-    let token = authenticate(http, credentials)?;
+    let token = authenticate(http, prompt)?;
     let current = device(http, local_ip)?;
     if current.id != initial.id || flight(http)? != flight_id {
         return Err(DEVICE_CHANGED.into());

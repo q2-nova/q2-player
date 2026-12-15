@@ -54,7 +54,7 @@ fn browse(lib: Arc<Library>, policy: Policy) {
 
     let Dest::Artist { id, name } = opens(&artists[0]) else { panic!("an artist row opens the artist") };
     let artist = rt.block_on(Arc::new(Artist { id, name }).load(lib.clone(), policy)).expect("an artist opens from the card");
-    assert_eq!(titles(&artist), ["Alpha Two", "Alpha One"], "downloaded albums, newest first; no server-only Top Songs");
+    assert_eq!(titles(&artist), ["Alpha Two", "Alpha One", "Shuffle Downloaded", "Artist Info"], "downloaded albums newest first, then offline actions; no server-only Top Songs");
 
     let Dest::Album { id, name } = opens(&artist[1]) else { panic!("an album row opens the album") };
     let album = rt.block_on(Arc::new(AlbumPage::new(id, name)).load(lib.clone(), policy)).expect("a downloaded album opens");
@@ -66,7 +66,7 @@ fn browse(lib: Arc<Library>, policy: Policy) {
     // A song downloaded on its own still lists its artist and album.
     let Dest::Artist { id, name } = opens(&artists[1]) else { panic!() };
     let beta = rt.block_on(Arc::new(Artist { id, name }).load(lib.clone(), policy)).unwrap();
-    assert_eq!(titles(&beta), ["Beta One"]);
+    assert_eq!(titles(&beta), ["Beta One", "Artist Info"]);
     let Dest::Album { id, name } = opens(&beta[0]) else { panic!() };
     let single = rt.block_on(Arc::new(AlbumPage::new(id, name)).load(lib.clone(), policy)).unwrap();
     assert_eq!(titles(&single)[..2], ["Shuffle", "2. Beta One Song 2"]);

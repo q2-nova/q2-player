@@ -207,6 +207,25 @@ def main():
         run(sys.executable, ROOT / 'tools/elf_size.py', '--binary', image, '--readelf', readelf,
             '--out', out / (name + '.size.json'))
         artifacts[name] = {'sha256': sha(image), 'symbols_receipt_sha256': sha(symbols / 'receipt.json')}
+    notices_files = {}
+    notices_meta = None
+    if not args.profile_generate:
+        import third_party_notices
+        std_lib = compiler / 'install/lib/rustlib/src/rust/library'
+        for name in packages:
+            notices_path = out / f'{name}.THIRD-PARTY-NOTICES'
+            text, summary = third_party_notices.generate(
+                name,
+                features=tuple(features[name]),
+                no_default_features=(name == 'q2nd'),
+                toolchain=rust_toolchain,
+                std_library=std_lib if std_lib.is_dir() else None,
+                std_features=('panic-unwind', 'backtrace', 'backtrace-trace-only'),
+            )
+            notices_path.write_text(text, encoding='utf-8')
+            notices_files[name] = {'path': notices_path.name, 'sha256': sha(notices_path)}
+            notices_meta = {'tool': summary['tool'], 'config': third_party_notices.config_identity(),
+                            'files': notices_files}
     (out / 'source-commit').write_text(source_commit + '\n')
     with (out / 'result.json').open('x') as receipt:
         json.dump({'passed': True, 'source_commit': source_commit, 'target': TARGET,
@@ -215,7 +234,8 @@ def main():
                    'release_eligible': not (args.emulator_diagnostics or args.profile_generate),
                    'pgo': pgo,
                    'features': features, 'feature_set_sha256': feature_set,
-                   'components': component_commits, 'inputs_sha256': identities, 'artifacts': artifacts}, receipt, indent=2)
+                   'components': component_commits, 'inputs_sha256': identities, 'artifacts': artifacts,
+                   **({'third_party_notices': notices_meta} if notices_meta is not None else {})}, receipt, indent=2)
         receipt.write('\n')
 
 

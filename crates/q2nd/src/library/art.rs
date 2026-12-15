@@ -672,10 +672,22 @@ fn prepare(lib: &Library, key: &Key, indexed: Option<super::offline_art::Indexed
 }
 
 async fn load_async(weak: &Weak<Library>, key: Key, purpose: Purpose) -> Option<Loaded> {
-    let indexed = if let Source::Cover(id) = &key.1 {
-        let indexed = { let lib = weak.upgrade()?; super::offline_art::indexed_cover(&lib, &key.0, id) };
-        Some(indexed.await)
-    } else { None };
+    let indexed = match &key.1 {
+        Source::Cover(id) => {
+            let indexed = { let lib = weak.upgrade()?; super::offline_art::indexed_cover(&lib, &key.0, id) };
+            Some(indexed.await)
+        }
+        Source::Artist { id, cover, .. } => {
+            let artist_key = format!("artist:{id}");
+            let mut found = { let lib = weak.upgrade()?; super::offline_art::indexed_cover(&lib, &key.0, &artist_key) }.await;
+            if !found.has_art() {
+                if let Some(cover_id) = cover.as_deref().filter(|c| !c.trim().is_empty()) {
+                    found = { let lib = weak.upgrade()?; super::offline_art::indexed_cover(&lib, &key.0, cover_id) }.await;
+                }
+            }
+            Some(found)
+        }
+    };
     let k = key.clone();
     let image = match with_lib(weak, move |lib, blocking| prepare(lib, &k, indexed, purpose, blocking)).await? {
         Load::Ready(image) => return image,

@@ -72,6 +72,7 @@ pub enum Dest {
     CoverFlow,
     Artists,
     Artist { id: String, name: String },
+    ArtistInfo { id: String, name: String },
     Albums { kind: AlbumListType, title: String },
     Album { id: String, name: String },
     Playlists,
@@ -623,6 +624,15 @@ pub struct App {
     shown_clock: String,
     /// The centre or back press that woke the screen, not to act on.
     wake_swallow: bool,
+    /// Whether the screen was illuminated when the current sleep request began.
+    sleep_was_screen_on: bool,
+    /// Backoff after a refused/failed unmanned idle sleep so it cannot spin.
+    sleep_backoff_until: Option<Instant>,
+    /// Consecutive critical low-battery readings while unplugged.
+    low_battery_samples: u8,
+    low_battery_shutdown: bool,
+    started_at: Instant,
+    tailscale_powered: Option<bool>,
 }
 
 fn prepare_power_state(player: &PlayerHandle, lib: &Arc<Library>) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
@@ -756,6 +766,12 @@ impl App {
             doze_seen: None,
             shown_clock: String::new(),
             wake_swallow: false,
+            sleep_was_screen_on: true,
+            sleep_backoff_until: None,
+            low_battery_samples: 0,
+            low_battery_shutdown: false,
+            started_at: Instant::now(),
+            tailscale_powered: None,
         };
         app.status = app.player.status();
         app.lib.set_offline_group_queue(&app.status.queue);
@@ -934,6 +950,7 @@ impl App {
         // cannot deliver WheelEnd to the list on resume.
         self.with_screen(self.top_id(), |screen, ctx| screen.event(Event::WheelEnd, ctx));
         self.power = next;
+        self.sleep_was_screen_on = self.screen_on;
         self.wake_measurement = None;
         self.toast(if off { "Preparing power off…" } else { "Preparing sleep…" });
         let player = self.player.clone();
@@ -950,6 +967,20 @@ impl App {
     pub fn await_power_off(&mut self) { self.power = power::transition(self.power, power::Event::AwaitOff).0; }
 
     pub async fn finish_power_async(&mut self, platform: &mut dyn Platform, result: Result<(), String>, returned: Option<Instant>) {
+        if let Err(error) = &result {
+            if !self.sleep_was_screen_on && !self.screen_restore.as_ref().is_some_and(|restore| restore.power) {
+                // Unmanned idle sleep failed or was refused: keep the screen dark
+                // and back off instead of lighting the panel every sleep_minutes.
+                let (next, effect) = power::transition(self.power, power::Event::Finished);
+                if effect == (power::Effect::Restore { cancel_barrier: true }) { self.player.cancel_handoff(); }
+                self.power = next;
+                self.keys.cancel();
+                self.last_input = Instant::now();
+                self.sleep_backoff_until = Some(self.last_input + Duration::from_secs(300));
+                log::warn!("Idle sleep refused/failed; keeping screen off (retry in 5 min): {error}");
+                return;
+            }
+        }
         if !self.screen_restore.as_ref().is_some_and(|restore| restore.power) {
             // Install the original outcome once, before any cancellable await.
             // Re-entry must neither release a newer handoff nor lose its error
@@ -962,6 +993,7 @@ impl App {
             self.wake_swallow = false;
             self.last_input = Instant::now();
             self.resumed_at = Some(self.last_input);
+            self.sleep_backoff_until = None;
             self.headphones = None; // Re-establish jack state after input re-registration.
             self.polled = Instant::now() - Duration::from_secs(10);
             self.screen_restore = Some(ScreenRestore { battery_ready: false, fresh_battery: None, power: true, error: result.err() });
@@ -1744,6 +1776,7 @@ impl App {
             && sleep > 0
             && !self.status.is_active()
             && !self.powered_download()
+            && self.sleep_backoff_until.is_none_or(|at| now >= at)
             && idle > Duration::from_secs(sleep as u64 * 60)
         {
             log::info!("sleep: idle {} min with the screen off", sleep);
@@ -1802,8 +1835,20 @@ impl App {
         (self.battery.plugged || self.battery.charging) && self.lib.downloads.transferring()
     }
 
+    fn sync_tailscale_power(&mut self) {
+        let want = self.config.tailscale.enabled
+            && self.net.wanted()
+            && !self.net.dozing()
+            && !self.lib.offline_mode();
+        if self.tailscale_powered != Some(want) {
+            self.tailscale_powered = Some(want);
+            self.tailscale.set_enabled(want);
+        }
+    }
+
     async fn doze_tick_async(&mut self, now: Instant) {
         self.doze_probe.expire(now);
+        self.sync_tailscale_power();
         let enabled = self.config.power.radio_doze && !self.portal.interactive();
         let dozing = self.net.dozing();
         // The radio's intent is the state and the library's flag follows it.
@@ -1827,7 +1872,7 @@ impl App {
         let music = self.lib.client_generation();
         let paused_after = doze::paused_after(self.config.power.doze_paused_minutes);
         let paused = self.status.state == PlayState::Paused;
-        if dozing || ((playing || (paused && paused_after.is_some())) && !self.screen_on) {
+        if (dozing || ((playing || (paused && paused_after.is_some())) && !self.screen_on)) && self.net.wanted() {
             if self.doze_checked.is_none_or(|(t, q, i)| (q, i) != key || now.saturating_duration_since(t) >= doze::RECHECK)
                 || self.doze_cache.ahead(&self.status, music, position).is_none() {
                 self.doze_cache.request(self.lib.clone(), self.tx.clone(), &self.status, position, now);
@@ -1848,10 +1893,12 @@ impl App {
         // A player stream waits for the radio: wake it as for low audio.
         if dozing && self.lib.playback_wants_radio() { self.doze_ahead_ms = 0; }
         let wifi = self.net.state();
+        let away_dark = wifi.ssid.is_none() && wifi.ip.is_none()
+            && self.dark_since.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(90));
         let inputs = doze::Inputs {
             enabled,
             wifi_wanted: self.net.wanted(),
-            connected: wifi.ssid.is_some() && wifi.ip.is_some(),
+            connected: (wifi.ssid.is_some() && wifi.ip.is_some()) || away_dark,
             dozing,
             playing,
             stopped: self.status.state == PlayState::Stopped,
@@ -1875,6 +1922,7 @@ impl App {
                 let observation_begin = if self.doze_probe.armed() { crate::playtrace::boottime_us() } else { 0 };
                 self.lib.set_radio_doze(true);
                 self.net.set_doze_async(true).await;
+                self.sync_tailscale_power();
                 if !dozing && self.net.dozing() {
                     let confirmed = if self.doze_probe.armed() { crate::playtrace::boottime_us() } else { 0 };
                     if let Some(command) = self.doze_probe.entered(Instant::now(), observation_begin, confirmed, self.doze_ahead_ms) {
@@ -1891,6 +1939,7 @@ impl App {
             doze::Effect::Wake(reason) => {
                 self.net.set_doze_async(false).await;
                 self.lib.set_radio_doze(false);
+                self.sync_tailscale_power();
                 self.doze_refill = true;
                 self.doze_log.woke(now, reason, self.doze_ahead_ms);
                 let queued = u32::try_from(self.doze_ahead_ms).unwrap_or(u32::MAX);
@@ -1956,6 +2005,21 @@ impl App {
         if battery != self.battery {
             self.battery = battery;
             self.dirty = true;
+        }
+        if !battery.plugged && !battery.charging && battery.level.is_some_and(|level| level <= 1) {
+            self.low_battery_samples = self.low_battery_samples.saturating_add(1);
+            if self.low_battery_samples >= 2
+                && !self.low_battery_shutdown
+                && !self.power.pending()
+                && !cfg!(test)
+                && now.saturating_duration_since(self.started_at) >= Duration::from_secs(30)
+            {
+                self.low_battery_shutdown = true;
+                log::warn!("Critical low battery ({}%); initiating safe power-off", battery.level.unwrap_or(0));
+                self.pending.push(Request::PowerOff);
+            }
+        } else {
+            self.low_battery_samples = 0;
         }
     }
 
@@ -2145,7 +2209,9 @@ impl App {
         }
         let tailscale = if self.config.tailscale.enabled { self.tailscale.state().observation.transport() } else { Some(true) };
         if (self.net.simulated() || wifi.ip.is_some()) && !self.lib.radio_dozing() && !self.net.dozing() { self.lib.link_available(); }
-        let wifi_up = if self.net.simulated() { Some(true) } else if !self.net.wanted() { Some(false) } else if wifi.ip.is_some() {
+        let wifi_up = if self.net.simulated() { Some(true) }
+            else if !self.net.wanted() || self.portal.blocks_transport() { Some(false) }
+            else if wifi.ip.is_some() {
             self.transport_seen_at = Some(now);
             Some(true)
         } else {

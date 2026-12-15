@@ -15,7 +15,6 @@ const TOGGLE: u32 = 1;
 const SCAN: u32 = 2;
 const FORGET: u32 = 3;
 const PORTAL: u32 = 4;
-const PREPARE_DELTA: u32 = 5;
 /// Networks are commands from here up, by index into the scan.
 const NETWORK: u32 = 100;
 
@@ -45,14 +44,15 @@ impl Wifi {
         };
         rows.push(Row::new("Connected To", RowAction::None).key("#status").detail(status));
         if st.ssid.is_some() && st.ip.is_some() {
-            let detail = match ctx.portal.state {
-                PortalState::Guest | PortalState::Delta => "Sign-in required",
-                PortalState::Unsupported => "A browser is required",
+            let detail = match &ctx.portal.state {
+                PortalState::Guest | PortalState::Delta | PortalState::Terms | PortalState::Credentials | PortalState::Otp | PortalState::Working => "Sign-in needed",
+                PortalState::Failed(_) => "Sign-in failed · try again",
+                PortalState::Unsupported => "Unsupported portal",
+                PortalState::Online => "Connected",
                 _ => "",
             };
             rows.push(Row::screen("Wi-Fi Sign-In", PORTAL).key("#portal").detail(detail));
         }
-        rows.push(Row::screen("Prepare Delta Sign-In", PREPARE_DELTA).key("#prepare-delta"));
         if st.ssid.is_some() {
             rows.push(Row::screen("Forget This Network…", FORGET).key("#forget"));
         }
@@ -139,7 +139,6 @@ impl Screen for Wifi {
                         Action::Toast("Scanning…".into())
                     }
                     PORTAL => return Action::Push(Box::new(PortalScreen::wifi())),
-                    PREPARE_DELTA => return Action::Push(Box::new(PortalScreen::phone())),
                     FORGET => {
                         if let Some(ssid) = st.ssid.clone() {
                             return Action::Push(Box::new(Confirm::forget_network(move |ctx| {

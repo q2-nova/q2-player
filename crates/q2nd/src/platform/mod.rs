@@ -114,6 +114,9 @@ pub trait Platform {
     }
     /// What optional hardware opened; fixed after startup.
     fn hardware(&self) -> Hardware { Hardware::default() }
+    /// Wait for any background hardware preparation (such as DAC mixer muting)
+    /// that was allowed to overlap the first startup image flip.
+    fn finish_startup(&mut self) -> Result<(), String> { Ok(()) }
     /// The DAC and output controls, handed to the player.
     fn audio_hw(&mut self) -> Box<dyn AudioHw>;
     /// Suspends to RAM until a key wakes it. Returns after resume (`Ok`) or

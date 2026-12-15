@@ -2,6 +2,7 @@
 
 pub mod spoken;
 pub mod book_info;
+pub mod artist_info;
 mod spoken_browse;
 pub mod coverflow;
 pub(crate) mod controls;
@@ -36,6 +37,7 @@ pub fn open(dest: Dest, ctx: &super::Ctx) -> Box<dyn Screen> {
         Dest::CoverFlow => Box::new(coverflow::CoverFlow::new()),
         Dest::Artists => Menu::boxed(Artists),
         Dest::Artist { id, name } => Menu::boxed(Artist { id, name }),
+        Dest::ArtistInfo { id, name } => Box::new(artist_info::ArtistInfoScreen::new(id, name)),
         Dest::Albums { kind, title } => Menu::boxed(Albums::new(kind, title)),
         Dest::Album { id, name } => Menu::boxed(AlbumPage::new(id, name)),
         Dest::Playlists => Menu::boxed(Playlists),

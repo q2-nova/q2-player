@@ -1,4 +1,9 @@
-# Wheel and jogging
+# Wheel, buttons and jogging
+
+The Q2's **Center** button (the center push of the wheel) is also the hardware
+**Power** button: hold it ~1–2 s from off to boot, or hold it 10 s for an
+emergency hardware power-off. To enter recovery from off, hold **Previous**
+first, then press and hold **Center**.
 
 The Q2's touch wheel reports a ring position (200 units per turn) and finger
 contact. The player turns positions into detents, moves lists by detents,

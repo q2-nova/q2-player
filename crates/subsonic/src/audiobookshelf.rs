@@ -75,6 +75,7 @@ fn error(e: crate::http::Error) -> Error {
     match e {
         crate::http::Error::Status(401 | 403, _) => Error::Auth,
         crate::http::Error::Status(404, _) => Error::Missing,
+        crate::http::Error::Status(511 | 301..=308, _) => Error::Network,
         crate::http::Error::Status(408 | 429 | 500..=599, _) => Error::Server,
         crate::http::Error::Status(_, _) => Error::Protocol,
         _ => Error::Network,

@@ -1,12 +1,11 @@
 # Test Wi-Fi sign-in on a real network
 
-The player can get past three kinds of Wi-Fi sign-in page without a browser:
-an airport or venue guest agreement, Delta Sync with a SkyMiles account, and
-Delta Sync with the account typed on a phone. The SkyMiles account can come
-from the card's settings file or be typed on the wheel. This guide
-shows how to start each one, what the player records, and how to report a
-failure. These flows have passed generated tests only; a real network is the
-test. The requirement is NETWORK-003 in the
+The player can get past two kinds of Wi-Fi sign-in page without a browser:
+an airport or venue guest agreement, and Delta Sync with a SkyMiles account.
+The SkyMiles account can come from the card's settings file or be typed on the
+wheel. This guide shows how to start each one, what the player records, and how
+to report a failure. These flows have passed generated tests only; a real
+network is the test. The requirement is NETWORK-003 in the
 [specification](specification.md#network).
 
 ## Before you join the network
@@ -14,9 +13,7 @@ test. The requirement is NETWORK-003 in the
 1. Insert a writable microSD card with at least 4 MiB free. The player writes
    its sign-in record to the card. Without a card, or with a full one, sign-in
    still works but leaves no record.
-2. For Delta phone entry, prepare the account before joining the aircraft
-   Wi-Fi (see [Delta with a phone](#delta-with-a-phone)).
-3. Have one downloaded track and one track that is not downloaded. Downloaded
+2. Have one downloaded track and one track that is not downloaded. Downloaded
    music, books and podcasts play while the network waits for sign-in.
 
 ## Start sign-in
@@ -88,40 +85,15 @@ the card in.
    - **Delta showed a video. This player still needs Wi-Fi access.** Delta
      answered with a video page and did not admit the player within about
      30 seconds. The player does not play the video or press Skip.
-   - Another Delta message, for example a password or account challenge.
-     Nothing further is sent.
+   - Another Delta message, for example a password, account, or one-time
+     passcode challenge. If Delta asks for a one-time passcode, the player
+     opens a digit-first entry screen for the code.
 5. Play the track that is not downloaded.
-
-## Delta with a phone
-
-The player starts a private Wi-Fi network for one phone and shows two QR
-codes. The phone sends the SkyMiles details to the player; the player signs in
-to Delta itself.
-
-1. Open **Settings → Connections → Wi-Fi → Prepare Delta Sign-In** and choose
-   **Start Phone Setup**. Do this before joining the aircraft Wi-Fi, or while
-   connected on a 2.4 GHz channel. The private network shares the radio's
-   current channel and cannot start on the 5 GHz channels that need radar
-   checks.
-2. Scan the first QR code to join the player's Wi-Fi. Press Center to show the
-   second code, then scan it to open the setup page. Enter the SkyMiles account
-   and password there and send them.
-3. The player shows **Account Ready**, available for 30 minutes on this player.
-   Choose **Done**. The private network and the phone connection close.
-4. Join **DeltaWiFi.com**, open **Wi-Fi Sign-In** and choose **Use Prepared
-   Account**. On the Delta Wi-Fi screen, **Enter Details on Phone** starts the
-   same setup if no account is ready.
-5. Expected results are the same as for the wheel. After a temporary failure
-   before the password step, **Retry** keeps the prepared account. A submitted
-   account is used once.
-6. Play the track that is not downloaded.
-
-**Clear Prepared Account** removes the details from the player.
 
 ## What the player records
 
 Each attempt gets its own folder on the card, `portal-debug/<ID>/`. Detection
-at join, consent, phone setup and each retry are separate attempts.
+at join, consent, and each retry are separate attempts.
 
 - `events.jsonl`: the attempt in order. Each HTTP request and its response
   share a number `n`. Records include timing, status, redirect targets, cookie

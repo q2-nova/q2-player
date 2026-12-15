@@ -23,6 +23,8 @@ pub enum Kind {
     Full,
     /// Addresses: lower case, digits and `:/.-_` first.
     Url,
+    /// Numeric/OTP codes: digits first.
+    Digits,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,16 @@ impl TextEntry {
         Self::build_entry(title.into(), "", Kind::Full, true, None)
     }
 
+    pub(super) fn capture(title: &str, initial: &str, digits_first: bool) -> Self {
+        Self::build_entry(
+            title.into(),
+            initial,
+            if digits_first { Kind::Digits } else { Kind::Full },
+            false,
+            None,
+        )
+    }
+
     fn build_entry(title: String, initial: &str, kind: Kind, secret: bool, on_done: Option<OnDone>) -> Self {
         let mut t = TextEntry {
             title,
@@ -96,6 +108,7 @@ impl TextEntry {
         let mut cells = vec![Cell::Done, Cell::Delete, Cell::Space];
         let chars: String = match (self.kind, self.mode) {
             (Kind::Search, _) => format!("{LOWER}{DIGITS}"),
+            (Kind::Digits, _) => format!("{DIGITS}{LOWER}"),
             (Kind::Url, Mode::Lower) => format!(":/.-_{LOWER}{DIGITS}"),
             (_, Mode::Lower) => format!("{LOWER}{DIGITS}"),
             (_, Mode::Upper) => format!("{UPPER}{DIGITS}"),

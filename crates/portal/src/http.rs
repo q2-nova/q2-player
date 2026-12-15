@@ -43,7 +43,11 @@ impl Link {
             .output()
             .map_err(|_| "Couldn’t check Wi-Fi")?;
         let text = std::str::from_utf8(&status.stdout).map_err(|_| "Couldn’t check Wi-Fi")?;
-        if !status.status.success() || !text.lines().any(|line| line == "wpa_state=COMPLETED") {
+        if !status.status.success()
+            || !text
+                .lines()
+                .any(|line| matches!(line, "wpa_state=COMPLETED" | "wpa_state=GROUP_HANDSHAKE"))
+        {
             return Err("Join Wi-Fi first".into());
         }
         let field = |key: &str| text.lines().find_map(|line| line.strip_prefix(key));
@@ -77,8 +81,8 @@ impl<'a> Client<'a> {
         let agent = AgentBuilder::new()
             .wifi_source(link.ip)
             .redirects(0)
-            .timeout_connect(Duration::from_secs(4))
-            .timeout(Duration::from_secs(10))
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
             .build();
         Ok(Self {
             trace,
@@ -97,7 +101,7 @@ impl<'a> Client<'a> {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Response, String> {
-        if self.link != Link::current()? {
+        if Link::current()? != self.link {
             return Err("Wi-Fi changed".into());
         }
         let parsed = Url::parse(url).map_err(|_| "Invalid portal address")?;
@@ -115,8 +119,18 @@ impl<'a> Client<'a> {
         }
         let jar = self.jars.entry(key).or_default();
         let mut request = self.agent.request(method, url);
+        let mut has_ua = false;
         for (name, value) in headers {
+            if name.eq_ignore_ascii_case("user-agent") {
+                has_ua = true;
+            }
             request = request.set(name, value);
+        }
+        if !has_ua {
+            request = request.set(
+                "User-Agent",
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            );
         }
         let cookie_fields = jar
             .get_request_values(&parsed)

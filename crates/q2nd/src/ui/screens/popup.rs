@@ -185,11 +185,38 @@ impl Screen for Popup {
     }
 }
 
-/// An album's or playlist's songs, fetched when chosen from its menu.
+/// An album's, playlist's, artist's or offline set's songs, with offline card fallback.
 async fn songs_of(lib: Arc<Library>, dest: Dest) -> Result<Vec<Song>, String> {
     let (got, what) = match &dest {
-        Dest::Album { id, .. } => (lib.fetch_async(calls::album(id), Policy::NetworkFirst).await.map(|f| f.value.song), "album"),
-        Dest::Playlist { id, .. } => (lib.fetch_async(calls::playlist(id), Policy::NetworkFirst).await.map(|f| f.value.entry), "playlist"),
+        Dest::Album { id, .. } => {
+            let aid = id.clone();
+            let res = lib.music_page(calls::album(id), Policy::NetworkFirst, move |card| card.album(&aid))
+                .await.map(|f| f.value.song);
+            (res, "album")
+        }
+        Dest::Playlist { id, .. } => {
+            let res = match lib.clone().fetch_async(calls::playlist(id), Policy::NetworkFirst).await {
+                Ok(f) => Ok(f.value.entry),
+                Err(err) => match lib.offline_collection_async("playlist".into(), id.clone()).await {
+                    Ok(Some((_, songs))) => Ok(songs),
+                    _ => Err(err),
+                },
+            };
+            (res, "playlist")
+        }
+        Dest::Artist { id, .. } => {
+            let aid = id.clone();
+            let res = lib.card_music(move |card| {
+                let s = card.artist_songs(&aid);
+                (!s.is_empty()).then_some(s)
+            }).await.and_then(|o| o.ok_or(crate::library::LibError::Offline));
+            (res, "artist")
+        }
+        Dest::OfflineSet { kind, id, .. } => {
+            let res = lib.offline_collection_async(kind.clone(), id.clone()).await
+                .and_then(|o| o.map(|(_, s)| s).ok_or(crate::library::LibError::Offline));
+            (res, "collection")
+        }
         _ => return Err("This collection cannot be played".into()),
     };
     match got {
@@ -244,11 +271,19 @@ pub fn for_row(row: &Row, ctx: &mut Ctx) -> Option<Box<dyn Screen>> {
             Some(Box::new(collection_menu(dest.clone(), "playlist", id.clone(), name.clone(), row.art.clone(), ctx)))
         }
         Dest::Artist { id, name } => {
-            let id = id.clone();
-            Some(Box::new(Popup::new(name.clone()).add("Love Artist", move |ctx| {
-                ctx.music_action(ctx.lib.star(ItemKind::Artist, &id, true), Some("Loved".into()));
-                Action::None
-            })))
+            let id_info = id.clone();
+            let name_info = name.clone();
+            let id_star = id.clone();
+            Some(Box::new(
+                Popup::new(name.clone())
+                    .add("Artist Info", move |ctx| {
+                        Action::Push(super::open(Dest::ArtistInfo { id: id_info.clone(), name: name_info.clone() }, ctx))
+                    })
+                    .add("Love Artist", move |ctx| {
+                        ctx.music_action(ctx.lib.star(ItemKind::Artist, &id_star, true), Some("Loved".into()));
+                        Action::None
+                    }),
+            ))
         }
         _ => None,
     }

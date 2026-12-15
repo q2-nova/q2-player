@@ -71,6 +71,8 @@ jobs:
             --os-repo build/rc-inputs/q2-os --qemu-user build/rc-inputs/qemu/bin/qemu-mipsel --out build/pgo
           jq '{profile_sha256, training_version, minutes, coverage: .coverage.total, hot_paths_missing: .coverage.hot_paths_missing}' \
             build/pgo/receipt.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Install cargo-about for third-party notices
+        run: cargo install --locked cargo-about --version 0.9.3 --features cli
       - name: Build the paired target with the profile
         run: |
           python3 tools/build-target.py --component-lock build/rc-inputs/component-lock.json \

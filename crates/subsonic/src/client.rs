@@ -467,6 +467,9 @@ const PIECE: usize = 32 * 1024;
 /// Parses a response as it arrives: each piece in a short blocking job that
 /// owns only the parser and the piece, never the socket.
 async fn stream<T: Streamed + Send + 'static>(response: crate::http::Response, mut parser: Parser<T>) -> Result<(T, u64)> {
+    if response.header("Content-Type").is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html")) {
+        return Err(Error::Network("unexpected HTML response (captive portal)".into()));
+    }
     if response.header("Content-Length").and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n > crate::document::DOCUMENT_LIMIT) {
         return Err(Error::Json("response too large".into()));
     }
@@ -505,6 +508,7 @@ async fn document(response: crate::http::Response) -> Result<()> {
 async fn map_err_async(error: crate::http::Error) -> Error {
     match error {
         crate::http::Error::Status(401, _) => Error::Http(401),
+        crate::http::Error::Status(511 | 301..=308, _) => Error::Network("captive portal redirect".into()),
         crate::http::Error::Status(code, response) => match document(response).await {
             Err(api @ Error::Api {..}) => api,
             _ => Error::Http(code),

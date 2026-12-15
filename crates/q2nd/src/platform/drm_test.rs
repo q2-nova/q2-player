@@ -253,10 +253,12 @@ pub struct DrmTest {
     wheel_step: Arc<AtomicI32>,
     clicker: Option<super::clicker::Clicker>,
     headphones: Option<super::headphones::Owner>,
+    startup_mixer: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
 /// The installed launcher has admitted the devices. Mixer muting owns neither
 /// DRM nor input, and the player takes codec ownership only after both finish.
+#[cfg(test)]
 fn with_startup_mixer<T>(
     open: impl FnOnce() -> Result<T, String>,
     prepare: impl Fn() -> Result<(), String> + Sync,
@@ -284,17 +286,37 @@ impl DrmTest {
             return Err("mainline ALSA playback device unavailable".into());
         }
         let alsa = mainline || std::env::var("Q2ND_DRM_ALSA").as_deref() == Ok("1");
-        let open = || Self::open_display_and_input(brightness, sink, wheel_step, mainline, alsa);
-        let mut result = if alsa {
-            with_startup_mixer(open, || {
+        let startup_mixer = if alsa {
+            match std::thread::Builder::new().name("startup-mixer".into()).spawn(|| {
                 crate::record_profile_stage("profile-platform-mixer-begin");
                 let prepared = crate::audio::mixer::prepare_q2_playback();
                 crate::record_profile_stage("profile-platform-mixer-returned");
                 prepared
-            })?
+            }) {
+                Ok(worker) => Some(worker),
+                Err(_) => {
+                    crate::record_profile_stage("profile-platform-mixer-begin");
+                    let prepared = crate::audio::mixer::prepare_q2_playback();
+                    crate::record_profile_stage("profile-platform-mixer-returned");
+                    prepared?;
+                    None
+                }
+            }
         } else {
             crate::record_profile_stage("profile-platform-mixer-returned");
-            open()?
+            None
+        };
+        let mut result = match Self::open_display_and_input(brightness, sink, wheel_step, mainline, alsa) {
+            Ok(mut platform) => {
+                platform.startup_mixer = startup_mixer;
+                platform
+            }
+            Err(error) => {
+                if let Some(worker) = startup_mixer {
+                    let _ = worker.join();
+                }
+                return Err(error);
+            }
         };
         if mainline {
             result.touchscreen = super::touchscreen::Touchscreen::discover();
@@ -323,7 +345,7 @@ impl DrmTest {
         crate::record_profile_stage("profile-platform-display-returned");
         let mut result = Self { display: Some(display), brightness,
             backlight: Backlight::new("/sys/class/backlight/backlight".into()), control_phase: ControlPhase::Idle,
-            desired_screen: None, brightness_dirty: false, on: true, alsa, mainline, resume_return: None, resume_display: None, resume_battery: None, sleep: SleepPhase::Idle, shutdown: Shutdown::default(), input: None, touchscreen: Default::default(), input_sink: sink.clone(), wheel_step: wheel_step.clone(), clicker: None, headphones: None };
+            desired_screen: None, brightness_dirty: false, on: true, alsa, mainline, resume_return: None, resume_display: None, resume_battery: None, sleep: SleepPhase::Idle, shutdown: Shutdown::default(), input: None, touchscreen: Default::default(), input_sink: sink.clone(), wheel_step: wheel_step.clone(), clicker: None, headphones: None, startup_mixer: None };
         if mainline || std::env::var("Q2ND_DRM_INPUT").as_deref() == Ok("1") {
             result.input = Some(super::evdev::Input::open(sink, wheel_step)?);
         }
@@ -459,7 +481,7 @@ mod tests {
             brightness_dirty: false, on: true, alsa: false, mainline: false,
             resume_return: None, resume_display: None, resume_battery: None, sleep: SleepPhase::Idle, shutdown: Shutdown::default(),
             input: None, input_sink: Arc::new(|_| {}), wheel_step: Arc::new(AtomicI32::new(20)),
-            clicker: None, headphones: None, touchscreen: Default::default(),
+            clicker: None, headphones: None, touchscreen: Default::default(), startup_mixer: None,
         };
         crate::rt::Ui::new().unwrap().block_on(async {
             for on in std::iter::once(false).chain(std::iter::repeat_n(true, 32)) {
@@ -495,7 +517,7 @@ mod tests {
                 on: true, alsa: false, mainline: false, resume_return: None,
                 resume_display: None, resume_battery: None, sleep: SleepPhase::Idle,
                 shutdown: Shutdown::default(), input: None, touchscreen: Default::default(), input_sink: Arc::new(|_| {}),
-                wheel_step: Arc::new(AtomicI32::new(20)), clicker: None, headphones: None,
+                wheel_step: Arc::new(AtomicI32::new(20)), clicker: None, headphones: None, startup_mixer: None,
             };
             crate::rt::Ui::new().unwrap().block_on(async {
                 assert_eq!(platform.retain_dark_scanout().await, actual == "0");
@@ -527,7 +549,7 @@ mod tests {
                 on: false, alsa: false, mainline: false, resume_return: None,
                 resume_display: None, resume_battery: None, sleep: SleepPhase::Idle,
                 shutdown: Shutdown::default(), input: None, touchscreen: Default::default(), input_sink: Arc::new(|_| {}),
-                wheel_step: Arc::new(AtomicI32::new(20)), clicker: None, headphones: None,
+                wheel_step: Arc::new(AtomicI32::new(20)), clicker: None, headphones: None, startup_mixer: None,
             };
             let brightness = || std::fs::read_to_string(root.join("brightness")).unwrap();
             let frame = Canvas::new(375, 320);
@@ -773,6 +795,9 @@ mod tests {
 
 impl Drop for DrmTest {
     fn drop(&mut self) {
+        if let Some(worker) = self.startup_mixer.take() {
+            let _ = worker.join();
+        }
         self.sleep = SleepPhase::Idle;
         self.clicker.take();
         self.input.take();
@@ -913,6 +938,12 @@ impl Platform for DrmTest {
                 Ok(())
             }
         })
+    }
+    fn finish_startup(&mut self) -> Result<(), String> {
+        if let Some(worker) = self.startup_mixer.take() {
+            return worker.join().unwrap_or_else(|_| Err("Initial mixer preparation panicked".into()));
+        }
+        Ok(())
     }
     fn audio_hw(&mut self) -> Box<dyn AudioHw> {
         if self.alsa && self.mainline {

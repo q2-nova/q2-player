@@ -548,9 +548,19 @@ impl Library {
         let songs = self.spoken_queue_async(logical.clone()).await?;
         let Some(Spoken { source: SpokenSource::Audiobookshelf { namespace, item, episode, .. }, .. }) = songs.first().and_then(|s| s.spoken.as_deref()) else { return Ok(songs); };
         if !self.shelf_namespace_current(namespace) { return Err("Audiobookshelf changed; select the item again".into()); }
-        if self.offline_mode() { return Ok(songs); }
-        let client = self.shelf_client_async().await.map_err(|e| e.to_string())?;
-        let refreshed=self.pull_shelf_position_async(client.clone(), logical, item, episode.as_deref(), true).await;
+        if self.offline_mode() || !self.is_online_for_shelf() { return Ok(songs); }
+        let client = match self.shelf_client_async().await {
+            Ok(client) => client,
+            Err(super::LibError::Offline | super::LibError::Server(_)) => return Ok(songs),
+            Err(error) => return Err(error.to_string()),
+        };
+        let refreshed = match tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            self.pull_shelf_position_async(client.clone(), logical, item, episode.as_deref(), true),
+        ).await {
+            Ok(res) => res,
+            Err(_) => return Ok(songs),
+        };
         if !self.shelf_current(&client) {return Err(subsonic::audiobookshelf::Error::Changed.to_string());}
         match refreshed {
             // A temporarily unreachable or failing service cannot prevent local

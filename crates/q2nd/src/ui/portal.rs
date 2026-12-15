@@ -8,17 +8,16 @@ use std::sync::{
 };
 use std::{
     process::Stdio,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::oneshot,
+    sync::mpsc,
     task::JoinHandle,
 };
 use zeroize::Zeroizing;
 
 const HELPER: &str = "/usr/libexec/q2-network/q2-portal";
-const READY_LIFE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, PartialEq)]
 pub enum State {
@@ -32,8 +31,7 @@ pub enum State {
     Unknown,
     Working,
     Credentials,
-    Pairing { ap: String, page: String },
-    Prepared,
+    Otp,
     Failed(String),
 }
 
@@ -47,6 +45,7 @@ struct Link {
 enum Reply {
     Accept,
     Credentials(Zeroizing<String>, Zeroizing<String>),
+    Otp(Zeroizing<String>),
 }
 
 #[derive(serde::Serialize)]
@@ -56,16 +55,14 @@ struct CredentialReply<'a> {
     password: &'a str,
 }
 
-struct Credentials {
-    user: Zeroizing<String>,
-    password: Zeroizing<String>,
-    expires: Instant,
+#[derive(serde::Serialize)]
+struct OtpReply<'a> {
+    op: &'static str,
+    code: &'a str,
 }
 
 pub enum Event {
     State(State),
-    Prepared(String, String),
-    Expire(u64),
 }
 
 // A helper can be killed while waiting for input or a server. Keep the
@@ -92,14 +89,9 @@ pub struct Portal {
     attempt: Option<Arc<Attempt>>,
     generation: u64,
     task: Option<JoinHandle<()>>,
-    reply: Option<oneshot::Sender<Reply>>,
-    prepared: Option<Credentials>,
-    expiry: Option<JoinHandle<()>>,
-    ticket: u64,
+    reply: Option<mpsc::UnboundedSender<Reply>>,
     tx: UiTx,
     simulated: bool,
-    pairing: bool,
-    awaiting_prepared_prompt: bool,
     /// The config.toml account for the running sign-in, until the helper asks.
     saved_reply: Option<(Zeroizing<String>, Zeroizing<String>)>,
 }
@@ -113,13 +105,8 @@ impl Portal {
             generation: 0,
             task: None,
             reply: None,
-            prepared: None,
-            expiry: None,
-            ticket: 0,
             tx,
             simulated,
-            pairing: false,
-            awaiting_prepared_prompt: false,
             saved_reply: None,
         }
     }
@@ -144,9 +131,6 @@ impl Portal {
             return;
         }
         self.link = link;
-        if self.pairing {
-            return;
-        }
         self.cancel_with("roam");
         if self.link.is_some() {
             self.check();
@@ -162,8 +146,6 @@ impl Portal {
             task.abort();
         }
         self.reply.take();
-        self.pairing = false;
-        self.awaiting_prepared_prompt = false;
         self.saved_reply = None;
     }
 
@@ -172,39 +154,45 @@ impl Portal {
     }
     fn cancel_with(&mut self, reason: &'static str) {
         self.stop(reason);
-        self.state = if self.has_prepared() {
-            State::Prepared
-        } else {
-            State::Idle
-        };
+        self.state = State::Idle;
+    }
+
+    pub fn blocks_transport(&self) -> bool {
+        matches!(
+            self.state,
+            State::Delta
+                | State::Guest
+                | State::Terms
+                | State::Unsupported
+                | State::Working
+                | State::Credentials
+                | State::Otp
+                | State::Failed(_)
+        )
     }
 
     pub fn interactive(&self) -> bool {
         matches!(
             self.state,
-            State::Working | State::Credentials | State::Pairing { .. } | State::Terms
+            State::Working | State::Credentials | State::Otp | State::Terms
         )
     }
 
     fn start(&mut self, op: &'static str) {
         self.stop("superseded");
-        let wire_op = if op == "login_prepared" || op == "login_saved" {
+        let wire_op = if op == "login_saved" {
             "begin_login"
         } else {
             op
         };
         let mut command = json!({"v":1,"op":wire_op});
-        if op != "pair" {
-            let Some(link) = &self.link else {
-                self.state = State::Unknown;
-                return;
-            };
-            command["ssid"] = Value::String(link.ssid.clone());
-            command["ip"] = Value::String(link.ip.clone());
-            command["bssid"] = Value::String(link.bssid.clone());
-        }
-        self.pairing = op == "pair";
-        self.awaiting_prepared_prompt = op == "login_prepared";
+        let Some(link) = &self.link else {
+            self.state = State::Unknown;
+            return;
+        };
+        command["ssid"] = Value::String(link.ssid.clone());
+        command["ip"] = Value::String(link.ip.clone());
+        command["bssid"] = Value::String(link.bssid.clone());
         self.state = if op == "check" {
             State::Checking
         } else {
@@ -216,12 +204,8 @@ impl Portal {
         if let Some(previous) = &self.attempt {
             command["previous_attempt"] = json!(previous.id);
         }
-        if matches!(op, "login_prepared" | "login_saved" | "begin_login") {
-            command["input_route"] = json!(match op {
-                "login_prepared" => "prepared",
-                "login_saved" => "saved",
-                _ => "wheel",
-            });
+        if matches!(op, "login_saved" | "begin_login") {
+            command["input_route"] = json!(if op == "login_saved" { "saved" } else { "wheel" });
         }
         let attempt = q2_portal_trace::new_id().map(|id| {
             Arc::new(Attempt {
@@ -230,17 +214,16 @@ impl Portal {
             })
         });
         self.attempt = attempt.clone();
-        let (ready, signal) = oneshot::channel();
+        let (ready, signal) = mpsc::unbounded_channel();
         self.reply = Some(ready);
         let tx = self.tx.clone();
         let generation = self.generation;
         self.task = Some(crate::rt::io().spawn(async move {
             let timeout = Duration::from_secs(match op {
-                "pair" => 205,
-                "login_prepared" | "login_saved" => 110,
+                "login_saved" => 110,
                 "guest" => 170,       // Allow time to confirm the guest offer.
                 "begin_login" => 410, // Allow five minutes of wheel entry plus provider requests.
-                _ => 15,
+                _ => 25,
             });
             let result = tokio::time::timeout(
                 timeout,
@@ -283,7 +266,7 @@ impl Portal {
         if !matches!(self.state, State::Terms) {
             return;
         }
-        if let Some(ready) = self.reply.take() {
+        if let Some(ready) = &self.reply {
             let _ = ready.send(Reply::Accept);
         }
         self.state = State::Working;
@@ -295,38 +278,19 @@ impl Portal {
         if self.state != State::Credentials {
             return;
         }
-        if let Some(ready) = self.reply.take() {
+        if let Some(ready) = &self.reply {
             let _ = ready.send(Reply::Credentials(user, password));
         }
         self.state = State::Working;
     }
-    pub fn pair(&mut self) {
-        self.start("pair");
-    }
-    pub fn forget_prepared(&mut self) {
-        self.prepared.take();
-        if let Some(timer) = self.expiry.take() {
-            timer.abort();
-        }
-        self.ticket += 1;
-        if self.state == State::Prepared {
-            self.state = State::Idle;
-        }
-    }
-    pub fn has_prepared(&self) -> bool {
-        self.prepared
-            .as_ref()
-            .is_some_and(|c| Instant::now() < c.expires)
-    }
-    pub fn login_prepared(&mut self) {
-        if self.state != State::Delta {
+    pub fn submit_otp(&mut self, code: Zeroizing<String>) {
+        if self.state != State::Otp {
             return;
         }
-        if self.has_prepared() {
-            self.start("login_prepared");
-        } else {
-            self.forget_prepared();
+        if let Some(ready) = &self.reply {
+            let _ = ready.send(Reply::Otp(code));
         }
+        self.state = State::Working;
     }
 
     /// Sign in with the account from config.toml. The settings keep it; this
@@ -342,7 +306,7 @@ impl Portal {
     }
 
     fn answer_saved_prompt(&mut self) {
-        if let (Some((user, password)), Some(ready)) = (self.saved_reply.take(), self.reply.take()) {
+        if let (Some((user, password)), Some(ready)) = (self.saved_reply.take(), self.reply.as_ref()) {
             if ready.send(Reply::Credentials(user, password)).is_ok() {
                 self.state = State::Working;
                 return;
@@ -352,82 +316,18 @@ impl Portal {
         self.state = State::Failed("Wi-Fi sign-in ended. Try again.".into());
     }
 
-    fn answer_prepared_prompt(&mut self) {
-        // Keep the original expiry and account if the helper has already left.
-        // Once the helper accepts the reply it owns the only sign-in attempt.
-        if self.has_prepared() {
-            if let (Some(account), Some(ready)) = (&self.prepared, self.reply.take()) {
-                let reply = Reply::Credentials(account.user.clone(), account.password.clone());
-                if ready.send(reply).is_ok() {
-                    self.forget_prepared();
-                    self.state = State::Working;
-                    return;
-                }
-            }
-            self.stop("cancelled");
-            self.state = State::Failed("Wi-Fi sign-in ended. Try again.".into());
-        } else {
-            self.stop("cancelled");
-            self.forget_prepared();
-            self.state = State::Failed("Phone setup expired. Prepare the account again.".into());
-        }
-    }
-
-    #[cfg(test)]
-    pub fn prepare_fixture(&mut self) {
-        self.store("fixture".into(), "fixture".into());
-    }
-
-    fn store(&mut self, user: String, password: String) {
-        self.forget_prepared();
-        self.prepared = Some(Credentials {
-            user: Zeroizing::new(user),
-            password: Zeroizing::new(password),
-            expires: Instant::now() + READY_LIFE,
-        });
-        self.state = State::Prepared;
-        let tx = self.tx.clone();
-        let ticket = self.ticket;
-        self.expiry = Some(crate::rt::io().spawn(async move {
-            tokio::time::sleep(READY_LIFE).await;
-            let _ = tx.send(UiMsg::Portal(0, Event::Expire(ticket)));
-        }));
-    }
     pub fn update(&mut self, generation: u64, event: Event) -> bool {
-        if let Event::Expire(ticket) = event {
-            if ticket != self.ticket {
-                return false;
-            }
-            self.forget_prepared();
-            return true;
-        }
         if generation != self.generation {
             return false;
         }
         match event {
-            Event::State(State::Credentials) if self.awaiting_prepared_prompt => {
-                self.awaiting_prepared_prompt = false;
-                self.answer_prepared_prompt();
-            }
             Event::State(State::Credentials) if self.saved_reply.is_some() => {
                 self.answer_saved_prompt();
             }
             Event::State(state) => {
-                if self.awaiting_prepared_prompt && state == State::Online {
-                    self.forget_prepared();
-                }
-                self.awaiting_prepared_prompt = false;
                 self.saved_reply = None;
-                if !matches!(state, State::Pairing { .. }) {
-                    self.pairing = false;
-                }
                 self.state = state;
             }
-            Event::Prepared(user, password) => {
-                self.pairing = false;
-                self.store(user, password);
-            }
-            Event::Expire(_) => unreachable!(),
         }
         true
     }
@@ -435,7 +335,6 @@ impl Portal {
 impl Drop for Portal {
     fn drop(&mut self) {
         self.stop("shutdown");
-        self.forget_prepared();
     }
 }
 
@@ -460,7 +359,7 @@ impl Drop for HelperChild {
 async fn session(
     path: &'static str,
     command: Value,
-    reply: oneshot::Receiver<Reply>,
+    mut reply: mpsc::UnboundedReceiver<Reply>,
     tx: &UiTx,
     generation: u64,
     attempt_id: Option<&str>,
@@ -484,13 +383,8 @@ async fn session(
     let child = owned.0.as_mut().ok_or("Wi-Fi sign-in unavailable")?;
     let mut input = child.stdin.take().ok_or("Wi-Fi sign-in unavailable")?;
     let mut output = BufReader::new(child.stdout.take().ok_or("Wi-Fi sign-in unavailable")?);
-    let expected = match command["op"].as_str() {
-        Some("guest") => Some("terms"),
-        Some("begin_login") => Some("credentials"),
-        _ => None,
-    };
-    // Older bundled helpers may attach their policy text to the ready signal.
-    let max_line = if expected == Some("terms") {
+    let op_name = command["op"].as_str().unwrap_or("").to_owned();
+    let max_line = if op_name == "guest" {
         2 * 16 * 1024 + 128
     } else {
         8192
@@ -504,7 +398,6 @@ async fn session(
         .await
         .map_err(|_| "Wi-Fi sign-in ended")?;
     drop(wire);
-    let mut reply = Some(reply);
     loop {
         let mut line = Zeroizing::new(Vec::new());
         let n = (&mut output)
@@ -526,26 +419,20 @@ async fn session(
         let kind = msg["state"]
             .as_str()
             .ok_or("Wi-Fi helper needs an update")?;
-        let event = match kind {
-            "prepared" => Event::Prepared(field("user")?, field("password")?),
-            x => Event::State(match x {
-                "qr" => State::Pairing {
-                    ap: field("ap")?,
-                    page: field("page")?,
-                },
-                "terms" => State::Terms,
-                "credentials" => State::Credentials,
-                "online" => State::Online,
-                "delta" => State::Delta,
-                "guest" => State::Guest,
-                "unsupported" => State::Unsupported,
-                "unknown" => State::Unknown,
-                "admitted" => State::Failed("Signed in. Internet is unavailable.".into()),
-                "failed" => State::Failed(field("message")?),
-                _ => return Err("Wi-Fi helper needs an update"),
-            }),
-        };
-        if !matches!(kind, "terms" | "qr" | "credentials") {
+        let event = Event::State(match kind {
+            "terms" => State::Terms,
+            "credentials" => State::Credentials,
+            "otp" => State::Otp,
+            "online" => State::Online,
+            "delta" => State::Delta,
+            "guest" => State::Guest,
+            "unsupported" => State::Unsupported,
+            "unknown" => State::Unknown,
+            "admitted" => State::Failed("Signed in. Internet is unavailable.".into()),
+            "failed" => State::Failed(field("message")?),
+            _ => return Err("Wi-Fi helper needs an update"),
+        });
+        if !matches!(kind, "terms" | "credentials" | "otp") {
             drop(input);
             if !child.wait().await.is_ok_and(|s| s.success()) {
                 return Err("Wi-Fi sign-in ended");
@@ -554,17 +441,17 @@ async fn session(
                 .map_err(|_| "Player closed")?;
             return Ok(());
         }
-        if kind != "qr" && (expected != Some(kind) || reply.is_none()) {
+        let allowed = match (op_name.as_str(), kind) {
+            ("guest", "terms") | ("begin_login", "credentials" | "otp") => true,
+            _ => false,
+        };
+        if !allowed {
             return Err("Wi-Fi helper needs an update");
         }
         tx.send(UiMsg::Portal(generation, event))
             .map_err(|_| "Player closed")?;
-        if kind == "qr" {
-            continue;
-        }
-        let pending = reply.take().ok_or("Wi-Fi sign-in ended")?;
         let answer = tokio::select! {
-            answer = pending => answer.map_err(|_| "Sign-in cancelled")?,
+            answer = reply.recv() => answer.ok_or("Sign-in cancelled")?,
             _ = child.wait() => return Err("Wi-Fi sign-in ended"),
         };
         let mut wire = match answer {
@@ -574,6 +461,13 @@ async fn session(
                     op: "credentials",
                     user: &user,
                     password: &password,
+                })
+                .map_err(|_| "Invalid sign-in request")?,
+            ),
+            Reply::Otp(code) if kind == "otp" => Zeroizing::new(
+                serde_json::to_vec(&OtpReply {
+                    op: "otp",
+                    code: &code,
                 })
                 .map_err(|_| "Invalid sign-in request")?,
             ),
@@ -590,16 +484,6 @@ async fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn late_credentials_do_not_replace_cancelled_pairing() {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut portal = Portal::new(tx, true);
-        portal.pair();
-        let pending = portal.generation;
-        portal.cancel();
-        assert!(!portal.update(pending, Event::Prepared("fixture".into(), "fixture".into())));
-        assert!(!portal.has_prepared() && portal.state == State::Idle);
-    }
 
     #[test]
     fn repeated_notification_does_not_reprobe_and_old_result_cannot_follow_a_roam() {
@@ -636,7 +520,7 @@ mod tests {
         });
         portal.begin_login();
         let attempt = portal.generation;
-        let (reply, mut waiting) = oneshot::channel();
+        let (reply, mut waiting) = mpsc::unbounded_channel();
         portal.reply = Some(reply);
         let submit = |portal: &mut Portal| {
             portal.submit_credentials(
@@ -647,7 +531,7 @@ mod tests {
         submit(&mut portal);
         assert!(matches!(
             waiting.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
+            Err(mpsc::error::TryRecvError::Empty)
         ));
         assert!(portal.update(attempt, Event::State(State::Credentials)));
         submit(&mut portal);
@@ -683,7 +567,7 @@ mod tests {
         portal.login_saved(user, password);
         let attempt = portal.generation;
         assert!(portal.state == State::Working);
-        let (reply, mut waiting) = oneshot::channel();
+        let (reply, mut waiting) = mpsc::unbounded_channel();
         portal.reply = Some(reply);
         assert!(portal.update(attempt, Event::State(State::Credentials)));
         assert!(portal.state == State::Working);
@@ -702,57 +586,6 @@ mod tests {
         portal.login_saved(user, password);
         portal.cancel();
         assert!(portal.saved_reply.is_none() && portal.state == State::Idle);
-    }
-
-    #[test]
-    fn prepared_prompt_is_bound_to_the_live_link_receiver_and_original_expiry() {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut portal = Portal::new(tx, true);
-        let mut wifi = WifiState {
-            enabled: true,
-            ssid: Some("DeltaWiFi.com".into()),
-            ip: Some("192.0.2.1".into()),
-            bssid: Some("02:00:00:00:00:01".into()),
-            ..Default::default()
-        };
-        portal.observe(&wifi);
-        portal.prepare_fixture();
-        let expiry = portal.prepared.as_ref().unwrap().expires;
-        portal.state = State::Delta;
-        portal.login_prepared();
-        let stale = portal.generation;
-        let (ready, mut old_receiver) = oneshot::channel();
-        portal.reply = Some(ready);
-        wifi.bssid = Some("02:00:00:00:00:02".into());
-        portal.observe(&wifi);
-        assert!(!portal.update(stale, Event::State(State::Credentials)));
-        assert!(matches!(
-            old_receiver.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        ));
-        assert!(portal.has_prepared());
-
-        portal.state = State::Delta;
-        portal.login_prepared();
-        let (ready, receiver) = oneshot::channel();
-        drop(receiver);
-        portal.reply = Some(ready);
-        assert!(portal.update(portal.generation, Event::State(State::Credentials)));
-        assert!(matches!(portal.state, State::Failed(_)));
-        assert_eq!(portal.prepared.as_ref().unwrap().expires, expiry);
-
-        portal.state = State::Delta;
-        portal.login_prepared();
-        let (ready, mut receiver) = oneshot::channel();
-        portal.reply = Some(ready);
-        portal.prepared.as_mut().unwrap().expires = Instant::now();
-        assert!(portal.update(portal.generation, Event::State(State::Credentials)));
-        assert!(matches!(portal.state, State::Failed(_)));
-        assert!(portal.prepared.is_none());
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        ));
     }
 
     // Run the exact test binary in the isolated venue. There the helper and

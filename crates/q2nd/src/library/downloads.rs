@@ -625,6 +625,22 @@ async fn publish(lib:Arc<Library>,work:Work,mut audio:PreparedAudio,prepared:sup
     }.await;
     if matches!(result, Ok(Some(_))) {
         if let Some(audio) = audio.owned.as_mut() { audio.published = true; }
+        // Best-effort persist artist biography/similar artists locally when downloading
+        // so artist info is available offline without extra user steps.
+        if let Some(artist_id) = work.song.artist_id.clone().filter(|id| !id.is_empty()) {
+            let lib_info = lib.clone();
+            let artist_name = work.song.artist.clone();
+            let generation = work.generation;
+            crate::rt::io().spawn(async move {
+                let aid = artist_id.clone();
+                let already = lib_info.music_db_run(generation, move |blocking, db| {
+                    Ok(db.offline_artist(blocking, &aid).ok().flatten().is_some())
+                }).await.unwrap_or(true);
+                if !already {
+                    let _ = lib_info.artist_info_async(artist_id, artist_name, super::Policy::NetworkFirst).await;
+                }
+            });
+        }
     } else if result.is_err() && commit_attempted {
         if let Some(owned) = audio.owned.as_mut() {
             let path = owned.path.clone();

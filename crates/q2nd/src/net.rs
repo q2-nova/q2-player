@@ -402,6 +402,21 @@ impl Net {
     /// The owner's saved choice is Wi-Fi On and Offline Mode is off.
     pub fn wanted(&self) -> bool { let i = self.shared.intent(); i.requested && !i.offline }
 
+    /// Pause monitor/helper operations before system sleep so q2-system-sleep
+    /// does not contend on /run/q2-network/control.lock.
+    pub async fn pause_for_sleep_async(&self) {
+        if let Driver::Task(commands) = &self.driver {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                Self::ask(commands, |reply| Cmd::Suspend { reply }),
+            ).await;
+        }
+    }
+
+    pub fn resume_after_sleep(&self) {
+        self.tell(Cmd::Resume);
+    }
+
     /// The UI consumes only a fault belonging to the latest request. Offline
     /// down failure restores library access as well as the saved radio request.
     pub async fn take_fault_async(&self) -> Option<(bool, &'static str)> {

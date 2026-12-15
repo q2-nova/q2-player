@@ -2826,7 +2826,7 @@ fn wait_for_generated_player(
 }
 
 #[test]
-#[ignore = "run inside its generated venue: tests/portal/run.py --only app-wheel --only app-phone"]
+#[ignore = "run inside its generated venue: tests/portal/run.py --only app-wheel --only app-saved"]
 fn generated_delta_wheel_app_journey() {
     use super::portal::{Portal, State};
     let mut app = fixture();
@@ -2903,62 +2903,7 @@ fn generated_delta_wheel_app_journey() {
     } else {
         None
     };
-    let phone = case == "phone";
-    if phone {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let qr_state = |app: &App, expected: &str| {
-            app.stack.last().unwrap().1.audit().state() == expected
-        };
-        choose(&mut app, "Enter Details on Phone");
-        assert_eq!(title(&app), "Prepare Delta Sign-In");
-        choose(&mut app, "Start Phone Setup");
-        wait(&mut app, "Wi-Fi QR", &|app| qr_state(app, "Wi-Fi QR"));
-        step(&mut app, Event::Center);
-        assert!(qr_state(&app, "Setup QR"));
-        let State::Pairing { page, .. } = &app.portal.state else {
-            panic!("QR screen must reflect the live helper");
-        };
-        let qr_page = lifecycle.join("qr-page");
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&qr_page)
-            .unwrap();
-        output.write_all(page.as_bytes()).unwrap();
-        drop(output);
-        std::fs::write(lifecycle.join("scan-ready"), b"ready\n").unwrap();
-        wait(&mut app, "Account Ready after scanning both codes", &|app| {
-            has_row(app, "Account Ready")
-        });
-        std::fs::remove_file(&qr_page).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while !lifecycle.join("phone-retired").is_file() {
-            assert!(Instant::now() < deadline, "phone fixture and temporary AP must retire");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(app.portal.has_prepared());
-        choose(&mut app, "Done");
-        wait(&mut app, "Use Prepared Account", &|app| has_row(app, "Use Prepared Account"));
-        assert_eq!(title(&app), "Delta Wi-Fi");
-        choose(&mut app, "Use Prepared Account");
-        assert!(app.portal.has_prepared(), "preparation survives until the helper requests credentials");
-        if lifecycle.join("retry-prepared").is_file() {
-            wait(&mut app, "the transient failure before the password prompt", &|app| {
-                matches!(app.portal.state, State::Failed(_))
-            });
-            assert_eq!(app.stack.last().unwrap().1.audit().state(), "Retry");
-            assert!(app.portal.has_prepared(), "the temporary failure must preserve the account");
-            step(&mut app, Event::Center);
-            wait(&mut app, "Use Prepared Account after Retry", &|app| {
-                has_row(app, "Use Prepared Account")
-            });
-            assert_eq!(title(&app), "Delta Wi-Fi");
-            choose(&mut app, "Use Prepared Account");
-            assert!(app.portal.has_prepared(), "starting the retry still does not consume the account");
-        }
-    } else if case == "saved" {
+    if case == "saved" {
         assert!(has_row(&app, "Use Saved Account"));
         choose(&mut app, "Use Saved Account");
         assert!(app.portal.state == State::Working);
@@ -2985,9 +2930,6 @@ fn generated_delta_wheel_app_journey() {
     assert!(app.portal.state == State::Working);
     wait(&mut app, "Internet Available", &|app| has_row(app, "Internet Available"));
     assert!(app.portal.state == State::Online);
-    if phone {
-        assert!(!app.portal.has_prepared(), "the submitted prepared account is one-use");
-    }
     if case == "saved" {
         assert!(app.config.portal.delta.as_ref().is_some_and(|d| d.sign_in().is_some()), "the settings keep the account");
     }

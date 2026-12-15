@@ -297,6 +297,7 @@ fn remove_created(blocking: &crate::rt::Blocking, created: Created) {
 }
 pub(super) struct IndexedCover { key: String, art: Option<OfflineArt> }
 impl IndexedCover {
+    pub(super) fn has_art(&self) -> bool { self.art.is_some() }
     pub(super) fn load(self, blocking: &crate::rt::Blocking, lib: &Library, size: u32) -> Option<Image> {
         let art = self.art?;
         if !owned_path(lib, &self.key, &art.path) { return None; }

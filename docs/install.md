@@ -48,6 +48,18 @@ reach the home screen. From the home screen, open **Books → On This Card**, se
 your book's title), and press Center on **Book Info**. Use headphones at low
 volume and check that Now Playing advances and pauses.
 
+## Power and recovery buttons
+
+The **Center** button (pressing the center of the wheel) is also the Q2's
+hardware **Power** button:
+
+- **Power on:** hold **Center** for about 1–2 seconds until the screen lights
+  up with the boot emblem.
+- **Emergency hardware power-off:** hold **Center** for 10 seconds to cut
+  power if the device is ever unresponsive.
+- **Recovery mode:** from fully off, hold **Previous**, then press and hold
+  **Center** until recovery starts.
+
 ## Restore stock V1.32
 
 1. On the computer, open the original Shanling V1.32 ZIP, then open the
@@ -58,9 +70,10 @@ volume and check that Now Playing advances and pauses.
    the **stock** files to `recovery-update/xImage` and
    `recovery-update/rootfs.squashfs` at the card root. Eject the card safely
    and put it in the Q2.
-3. Hold **Previous** and press **Center** to power on. Release the buttons
-   once recovery starts. Leave the card in until recovery finishes and the
-   Q2 restarts. Check **System settings → About** for **V1.32**.
+3. Hold **Previous**, then press and hold **Center** (the Power button) to
+   power on. Release the buttons once recovery starts. Leave the card in
+   until recovery finishes and the Q2 restarts. Check
+   **System settings → About** for **V1.32**.
 4. Put the candidate `update.tar` away before using the stock update menu
    again. Recovery consumes the card-root `recovery-update/` directory,
    so keep your backup copy.

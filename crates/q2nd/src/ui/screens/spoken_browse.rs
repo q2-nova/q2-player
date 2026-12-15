@@ -255,10 +255,11 @@ impl Browser {
         ctx.page_task(token,waiting,move|reply| async move {
             let fetch=|policy|fetch_rows(&lib,&query,page,policy,saved.as_ref(),force_choice);
             let cached=fetch(Policy::CacheOnly).await;
-            if lib.offline_mode() {
+            if !lib.is_online_for_shelf() {
                 reply.send(Loaded {result:cached,configuration,final_reply:true});
                 return;
             }
+            let had_cached = cached.is_ok();
             if let Ok(result)=cached {
                 if stable && !refresh_network {
                     reply.send(Loaded {result:Ok(result),configuration,final_reply:true});
@@ -266,7 +267,11 @@ impl Browser {
                 }
                 reply.send(Loaded {result:Ok(result),configuration:configuration.clone(),final_reply:false});
             }
-            reply.send(Loaded {result:fetch(Policy::NetworkOnly).await,configuration,final_reply:true});
+            let network = fetch(Policy::NetworkOnly).await;
+            if had_cached && matches!(network, Err(LibError::Offline)) {
+                return;
+            }
+            reply.send(Loaded {result:network,configuration,final_reply:true});
         });
     }
     fn apply(&mut self, token:u64, rows:Result<Vec<Row>,LibError>, more:bool, final_reply:bool) {

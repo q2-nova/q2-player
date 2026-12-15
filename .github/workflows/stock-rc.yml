@@ -65,6 +65,7 @@ jobs:
             --sdk build/stock-rc-inputs/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot \
             --toolchain-repo build/stock-rc-inputs/q2-toolchain --compiler-work build/stock-rc-inputs/compiler \
             --os-repo build/stock-rc-inputs/q2-os --qemu-user build/stock-rc-inputs/qemu/bin/qemu-mipsel --out build/pgo
+          cargo install --locked cargo-about --version 0.9.3 --features cli
           python3 tools/build-target.py --component-lock build/stock-rc-inputs/component-lock.json \
             --sdk build/stock-rc-inputs/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot \
             --toolchain-repo build/stock-rc-inputs/q2-toolchain --compiler-work build/stock-rc-inputs/compiler \

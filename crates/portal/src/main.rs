@@ -2,7 +2,6 @@
 mod delta;
 mod guest;
 mod http;
-mod phone;
 mod trace_view;
 
 use q2_portal_trace::Trace;
@@ -56,7 +55,7 @@ fn capport(lease: &str, link: &Link, resolver_inode: u64) -> Option<String> {
         .collect::<Option<_>>()?;
     String::from_utf8(uri)
         .ok()
-        .filter(|v| v.starts_with("https://"))
+        .filter(|v| v.starts_with("https://") || v.starts_with("http://"))
 }
 
 fn lease_endpoint(link: &Link) -> Option<String> {
@@ -100,7 +99,7 @@ fn credential_fields(message: &mut Value) -> Result<(String, String), String> {
 fn execute(stream: &mut impl BufRead) -> Result<(), String> {
     let command = input(stream)?;
     let op = match command["op"].as_str() {
-        Some(op @ ("pair" | "check" | "guest" | "login" | "begin_login")) => op,
+        Some(op @ ("check" | "guest" | "login" | "begin_login")) => op,
         _ => "unknown",
     };
     let trace = Trace::open(op);
@@ -136,9 +135,7 @@ fn operate(stream: &mut impl BufRead, mut command: Value, trace: &Trace) -> Resu
         send(message)
     };
     if op == "pair" {
-        let (user, password) =
-            phone::pair(|ap, page| send(json!({"state":"qr","ap":ap,"page":page})))?;
-        return send(json!({"state":"prepared","user":user,"password":password}));
+        return Err("Phone setup has been retired; sign in directly on the player.".into());
     }
     let link = Link::current()?;
     trace.event(
@@ -154,22 +151,36 @@ fn operate(stream: &mut impl BufRead, mut command: Value, trace: &Trace) -> Resu
     let mut http = Client::new(link.clone(), trace)?;
     let state = match op {
         "begin_login" | "login" => {
-            let supplied = if op == "login" {
+            let mut supplied = if op == "login" {
                 Some(credential_fields(&mut command)?)
             } else {
                 None
             };
-            delta::login(&mut http, link.ip, || {
-                if let Some(credentials) = supplied {
-                    return Ok(credentials);
+            delta::login_interactive(&mut http, link.ip, |prompt| match prompt {
+                delta::Prompt::Credentials => {
+                    if let Some(credentials) = supplied.take() {
+                        return Ok(credentials);
+                    }
+                    send(json!({"state":"credentials"}))?;
+                    let mut reply = input(stream)?;
+                    if reply["op"] != "credentials" {
+                        return Err("Sign-in cancelled".into());
+                    }
+                    trace.event("action", json!({"action":"credentials_supplied"}));
+                    credential_fields(&mut reply)
                 }
-                send(json!({"state":"credentials"}))?;
-                let mut reply = input(stream)?;
-                if reply["op"] != "credentials" {
-                    return Err("Sign-in cancelled".into());
+                delta::Prompt::Otp => {
+                    send(json!({"state":"otp"}))?;
+                    let mut reply = input(stream)?;
+                    if reply["op"] != "otp" {
+                        return Err("Sign-in cancelled".into());
+                    }
+                    let Value::String(code) = reply["code"].take() else {
+                        return Err("Enter the verification code".into());
+                    };
+                    trace.event("action", json!({"action":"otp_supplied"}));
+                    Ok((code, String::new()))
                 }
-                trace.event("action", json!({"action":"credentials_supplied"}));
-                credential_fields(&mut reply)
             })?;
             // The airline's admission and usable wider connectivity are separate observations.
             match guest::detect(&mut http, None)? {
@@ -202,13 +213,29 @@ fn operate(stream: &mut impl BufRead, mut command: Value, trace: &Trace) -> Resu
                     }
                     trace.event("action", json!({"action":"agree"}));
                     guest::accept(&mut http, offer)?;
-                    classified(guest::detect(&mut http, lease_endpoint(&link).as_deref())?)
+                    let mut detected = guest::detect(&mut http, lease_endpoint(&link).as_deref())?;
+                    for _ in 0..3 {
+                        if matches!(detected, Detection::Online) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        detected = guest::detect(&mut http, lease_endpoint(&link).as_deref())?;
+                    }
+                    classified(detected)
                 }
                 d => classified(d),
             }
         }
         _ => return Err("Unknown Wi-Fi operation".into()),
     };
+    if state == "online" {
+        let _ = std::process::Command::new("/usr/libexec/q2-network/time")
+            .arg("online")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
     send(json!({"state":state}))
 }
 

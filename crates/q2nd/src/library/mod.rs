@@ -1456,16 +1456,73 @@ impl Library {
             if current.load(Ordering::SeqCst) != generation { return Err(LibError::Offline); }
             let mut sets: Vec<_> = db.offline_sets_checked(blocking).map_err(|_| LibError::Server("Unable to read downloads".into()))?
                 .into_iter().filter(|set| set.kind == "album").collect();
-            rng.shuffle(&mut sets);
             let on_card = db.offline_ids_checked(blocking).map_err(|_| LibError::Server("Unable to read downloads".into()))?;
+            let mut album_groups: Vec<Vec<Song>> = Vec::new();
+            let mut covered_albums: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for set in sets.drain(..) {
+                let group: Vec<Song> = db.offline_songs(blocking, &set.song_ids).into_iter()
+                    .filter(|song| on_card.contains(&song.id)).collect();
+                if !group.is_empty() {
+                    covered_albums.insert(set.id);
+                    album_groups.push(group);
+                }
+            }
+            // Also include albums from Offline Mix / individual song downloads.
+            let mut by_album: std::collections::HashMap<String, Vec<Song>> = std::collections::HashMap::new();
+            for (song, _) in db.downloaded_songs(blocking).map_err(|_| LibError::Server("Unable to read downloads".into()))? {
+                if let Some(aid) = song.album_id.as_deref().filter(|id| !id.is_empty() && !covered_albums.contains(*id)) {
+                    by_album.entry(aid.to_string()).or_default().push(song);
+                }
+            }
+            for (_, mut group) in by_album {
+                group.sort_by_key(|s| (s.track.unwrap_or(u32::MAX), s.title.clone()));
+                album_groups.push(group);
+            }
+            rng.shuffle(&mut album_groups);
             let mut songs = Vec::new();
-            for set in sets {
+            for group in album_groups {
                 if songs.len() >= 150 { break; }
-                songs.extend(db.offline_songs(blocking, &set.song_ids).into_iter().filter(|song| on_card.contains(&song.id)));
+                songs.extend(group);
             }
             if current.load(Ordering::SeqCst) != generation { return Err(LibError::Offline); }
             Ok(songs)
         })
+    }
+
+    pub(crate) async fn artist_info_async(
+        self: &Arc<Self>,
+        artist_id: String,
+        artist_name: String,
+        policy: Policy,
+    ) -> Result<(String, Option<String>, Vec<subsonic::Artist>), LibError> {
+        let generation = self.client_generation();
+        if self.is_online() && policy != Policy::CacheOnly {
+            if let Ok(fetched) = self.clone().fetch_async(calls::artist_info(&artist_id), policy).await {
+                let info = fetched.value;
+                let aid = artist_id.clone();
+                let aname = artist_name.clone();
+                let bio = info.biography.clone();
+                let sim = info.similar_artist.clone();
+                let updated = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()) as i64;
+                let _ = self.music_db_run(generation, move |blocking, db| {
+                    let _ = db.upsert_offline_artist(blocking, &aid, &aname, bio.as_deref(), &sim, None, updated);
+                    Ok(())
+                }).await;
+                return Ok((artist_name, info.biography, info.similar_artist));
+            }
+        }
+        let aid = artist_id.clone();
+        if let Ok(Some((name, bio, sim, _))) = self.music_db_run(generation, move |blocking, db| {
+            db.offline_artist(blocking, &aid).map_err(|_| LibError::Offline)
+        }).await {
+            return Ok((name, bio, sim));
+        }
+        if let Ok(fetched) = self.clone().fetch_async(calls::artist_info(&artist_id), Policy::CacheOnly).await {
+            return Ok((artist_name, fetched.value.biography, fetched.value.similar_artist));
+        }
+        Err(LibError::Offline)
     }
 
     pub(crate) fn music_rows_snapshot(self: &Arc<Self>, songs: Vec<Song>)

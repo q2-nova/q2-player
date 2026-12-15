@@ -5,12 +5,12 @@ use url::Url;
 
 const PROBE: &str = "http://detectportal.firefox.com/success.txt";
 const CAPPORT_MEDIA: &str = "application/captive+json";
-const MAX_HTML_BYTES: usize = 64 * 1024;
-const MAX_HTML_NODES: usize = 4096;
-const MAX_HTML_DEPTH: usize = 64;
-const MAX_FORM_BYTES: usize = 4096;
+const MAX_HTML_BYTES: usize = 512 * 1024;
+const MAX_HTML_NODES: usize = 32_768;
+const MAX_HTML_DEPTH: usize = 96;
+const MAX_FORM_BYTES: usize = 16 * 1024;
 const MAX_URL_BYTES: usize = 4096;
-const MAX_REDIRECTS: usize = 4;
+const MAX_REDIRECTS: usize = 8;
 const OFFER_LIFE: Duration = Duration::from_secs(120);
 
 pub enum Detection {
@@ -69,10 +69,9 @@ fn media_type(response: &Response, expected: &str) -> bool {
 
 fn is_delta(url: &Url) -> bool {
     match url.host_str() {
-        Some("wifi.delta.com" | "signin.delta.com") => {
-            url.scheme() == "https" && url.port().is_none()
+        Some("wifi.delta.com" | "signin.delta.com" | "deltawifi.com" | "www.deltawifi.com") => {
+            matches!(url.scheme(), "http" | "https") && url.port().is_none()
         }
-        Some("deltawifi.com" | "www.deltawifi.com") => url.port().is_none(),
         _ => false,
     }
 }
@@ -101,7 +100,9 @@ fn capport_state(http: &mut impl Transport, endpoint: &str) -> Option<Capport> {
             &[],
         )
         .ok()?;
-    if response.status != 200 || !media_type(&response, CAPPORT_MEDIA) || response.body.len() > 8192
+    if response.status != 200
+        || !(media_type(&response, CAPPORT_MEDIA) || media_type(&response, "application/json"))
+        || response.body.len() > 8192
     {
         return None;
     }
@@ -113,7 +114,6 @@ fn capport_state(http: &mut impl Transport, endpoint: &str) -> Option<Capport> {
                 .and_then(serde_json::Value::as_str)
                 .and_then(|value| Url::parse(value).ok())
                 .and_then(usable_url)
-                .filter(|url| url.scheme() == "https")
                 .map_or(Capport::Captive, Capport::Portal),
         ),
     }
@@ -274,6 +274,23 @@ pub(super) fn parse_html(body: &[u8]) -> Option<Html> {
     Some(document)
 }
 
+fn style_hides(style: &str) -> bool {
+    style.split(';').any(|decl| {
+        let Some((prop, val)) = decl.split_once(':') else {
+            return false;
+        };
+        let prop = prop.trim();
+        let val = val
+            .split('!')
+            .next()
+            .unwrap_or("")
+            .trim();
+        (prop.eq_ignore_ascii_case("display") && val.eq_ignore_ascii_case("none"))
+            || (prop.eq_ignore_ascii_case("visibility")
+                && (val.eq_ignore_ascii_case("hidden") || val.eq_ignore_ascii_case("collapse")))
+    })
+}
+
 fn visible(element: ElementRef<'_>) -> bool {
     std::iter::once(element)
         .chain(element.ancestors().filter_map(ElementRef::wrap))
@@ -287,7 +304,7 @@ fn visible(element: ElementRef<'_>) -> bool {
                 && !value
                     .attr("aria-hidden")
                     .is_some_and(|flag| flag.eq_ignore_ascii_case("true"))
-                && value.attr("style").is_none()
+                && !value.attr("style").is_some_and(style_hides)
         })
 }
 
@@ -319,8 +336,9 @@ fn normalized(value: &str) -> Option<String> {
 
 fn consent_label(label: &str) -> bool {
     normalized(label).is_some_and(|label| {
+        let lower = label.trim_end_matches(['.', '!']).to_lowercase();
         matches!(
-            label.trim_end_matches(['.', '!']).to_lowercase().as_str(),
+            lower.as_str(),
             "i agree to the terms"
                 | "i agree to the terms and conditions"
                 | "i accept the terms"
@@ -329,25 +347,60 @@ fn consent_label(label: &str) -> bool {
                 | "i accept the terms of use"
                 | "sutinku su taisyklėmis"
                 | "sutinku su naudojimosi sąlygomis"
-        )
+        ) || ((lower.contains("agree") || lower.contains("accept"))
+            && (lower.contains("term")
+                || lower.contains("condition")
+                || lower.contains("policy")
+                || lower.contains("use")))
     })
 }
 
 fn connect_label(label: &str, checkbox: bool) -> bool {
     normalized(label).is_some_and(|label| {
-        let label = label.to_lowercase();
+        let lower = label.trim_end_matches(['.', '!']).to_lowercase();
         matches!(
-            label.as_str(),
+            lower.as_str(),
             "agree and connect"
                 | "accept and connect"
                 | "agree & connect"
                 | "accept & connect"
                 | "accept terms and connect"
                 | "accept terms and conditions and connect"
+                | "agree and continue"
+                | "accept and continue"
+                | "agree & continue"
+                | "accept & continue"
+                | "i agree"
+                | "i accept"
+                | "accept"
+                | "agree"
+                | "accept terms"
+                | "agree to terms"
+                | "free wi-fi"
+                | "free wifi"
+                | "complimentary wi-fi"
+                | "complimentary wifi"
+                | "connect to internet"
+                | "access internet"
+                | "start browsing"
+                | "go online"
+                | "continue to internet"
         ) || (checkbox
             && matches!(
-                label.as_str(),
-                "connect" | "connect to wi-fi" | "connect to wifi" | "get online"
+                lower.as_str(),
+                "connect"
+                    | "connect to wi-fi"
+                    | "connect to wifi"
+                    | "get online"
+                    | "continue"
+                    | "proceed"
+                    | "submit"
+                    | "enter"
+                    | "ok"
+                    | "login"
+                    | "log in"
+                    | "sign on"
+                    | "start"
             ))
     })
 }
@@ -407,28 +460,6 @@ fn requires_ad(page: ElementRef<'_>) -> bool {
     })
 }
 
-fn hidden_session_field(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "_csrf"
-            | "_token"
-            | "csrf"
-            | "csrf_token"
-            | "csrfmiddlewaretoken"
-            | "authenticity_token"
-            | "xsrf_token"
-            | "token"
-            | "nonce"
-            | "session"
-            | "session_id"
-            | "sessionid"
-            | "landing_url"
-            | "continue_url"
-            | "return_url"
-            | "redirect_url"
-    )
-}
-
 // Published LTG Link guest form signature. This only interprets controls
 // present in the current page and uses the same explicit consent as any
 // other portal. See the freewifid LTG Link provider example (2025-08-29).
@@ -443,7 +474,7 @@ fn parse_offer(page: Url, body: &[u8]) -> Result<Offer, &'static str> {
     let document = parse_html(body).ok_or("unsupported_html_encoding_or_size")?;
     if document
         .select(&select(
-            "base[href], [form], [onsubmit], iframe, object, embed, video, audio, meta[http-equiv=refresh i], .g-recaptcha, .h-captcha, .cf-turnstile",
+            ".g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]",
         ))
         .next()
         .is_some()
@@ -453,20 +484,56 @@ fn parse_offer(page: Url, body: &[u8]) -> Result<Offer, &'static str> {
     if requires_ad(document.root_element()) {
         return Err("sponsored_step");
     }
+    let base_url = document
+        .select(&select("base[href]"))
+        .next()
+        .and_then(|el| el.value().attr("href"))
+        .and_then(|href| resolved(&page, href))
+        .unwrap_or_else(|| page.clone());
 
     let form_selector = select("form");
     let forms: Vec<_> = document.select(&form_selector).collect();
     let [first, rest @ ..] = forms.as_slice() else {
+        // Fallback: single clear visible <a href="..."> click-through button.
+        let link_selector = select("a[href]");
+        let mut links = document.select(&link_selector).filter_map(|a| {
+            if !visible(a) {
+                return None;
+            }
+            let href = a.value().attr("href")?;
+            let target = resolved(&base_url, href)?;
+            let path_lower = target.path().to_ascii_lowercase();
+            if path_lower.ends_with(".pdf")
+                || path_lower.contains("policy")
+                || path_lower.contains("privacy")
+                || path_lower.contains("terms")
+            {
+                return None;
+            }
+            let label = text(a);
+            connect_label(&label, false).then_some(Offer {
+                page: page.clone(),
+                action: target,
+                method: "GET",
+                fields: Vec::new(),
+                expires: Instant::now() + OFFER_LIFE,
+            })
+        });
+        if let Some(offer) = links.next() {
+            if links.next().is_none() {
+                return Ok(offer);
+            }
+        }
         return Err("no_html_form");
     };
     if rest.is_empty() {
-        return offer_from_form(&document, page, *first, false);
+        return offer_from_form(&document, page, &base_url, *first, false);
     }
 
     // A documented free choice may share a screen with login and purchase
     // forms. Every other form must be a distinct, clearly labeled alternative.
     let mut offers = forms.iter().filter_map(|form| {
-        offer_from_form(&document, page.clone(), *form, true)
+        offer_from_form(&document, page.clone(), &base_url, *form, true)
             .ok()
             .map(|offer| (*form, offer))
     });
@@ -477,10 +544,7 @@ fn parse_offer(page: Url, body: &[u8]) -> Result<Offer, &'static str> {
 
     let mut actions = vec![offer.action.clone()];
     for sibling in forms.iter().copied().filter(|form| form.id() != free.id()) {
-        if sibling.parent().map(|n| n.id()) != free.parent().map(|n| n.id()) {
-            return Err("separate_form_containers");
-        }
-        let action = alternative_action(&page, sibling).ok_or("unrecognized_sibling_form")?;
+        let action = alternative_action(&base_url, sibling).ok_or("unrecognized_sibling_form")?;
         if actions.contains(&action) {
             return Err("duplicate_form_action");
         }
@@ -565,25 +629,16 @@ fn disabled(element: ElementRef<'_>) -> bool {
 fn offer_from_form(
     document: &Html,
     page: Url,
+    base_url: &Url,
     form: ElementRef<'_>,
     require_free: bool,
 ) -> Result<Offer, &'static str> {
-    if !visible(form)
-        || inline_behavior(form)
-        || (require_free
-            && form
-                .descendants()
-                .filter_map(ElementRef::wrap)
-                .any(inline_behavior))
-    {
+    if !visible(form) {
         return Err("hidden_or_scripted_form");
     }
     let value = form.value();
     let action =
-        resolved(&page, value.attr("action").unwrap_or("")).ok_or("invalid_form_action")?;
-    if !same_origin(&page, &action) {
-        return Err("foreign_form_action");
-    }
+        resolved(base_url, value.attr("action").unwrap_or("")).ok_or("invalid_form_action")?;
     let method = match value
         .attr("method")
         .unwrap_or("get")
@@ -603,15 +658,12 @@ fn offer_from_form(
 
     let mut fields = Vec::new();
     let mut submit = None;
+    let mut submit_disabled = false;
     let mut agreement = None;
     let ltg = method == "POST" && ltg_signature(&action);
 
     for control in form.select(&select("input, button, textarea, select")) {
         let value = control.value();
-        if disabled(control) || value.attr("onclick").is_some() || value.attr("onchange").is_some()
-        {
-            return Err("disabled_or_scripted_control");
-        }
         let name = value.attr("name").filter(|name| !name.is_empty());
         let kind = value.attr("type").unwrap_or(if value.name() == "button" {
             "submit"
@@ -621,18 +673,17 @@ fn offer_from_form(
         let field = value.attr("value");
         match (value.name(), kind.to_ascii_lowercase().as_str()) {
             ("input", "hidden") => {
-                let name = name.ok_or("unnamed_hidden_field")?;
-                // A venue may include its own location in a free access form.
-                // Defer admitting it until the submit and consent text are known.
-                if !hidden_session_field(name) && !name.eq_ignore_ascii_case("location") {
-                    return Err("unknown_hidden_field");
+                if let Some(name) = name {
+                    fields.push((name.to_owned(), field.unwrap_or("").to_owned()));
                 }
-                fields.push((name.to_owned(), field.unwrap_or("").to_owned()));
             }
             ("input", "checkbox") => {
+                if disabled(control) {
+                    continue;
+                }
                 let label = checkbox_label(document, control);
                 if label.as_deref().is_some_and(consent_label) {
-                    if !visible(control) || agreement.is_some() || value.attr("checked").is_some() {
+                    if !visible(control) || agreement.is_some() {
                         return Err("ambiguous_consent_checkbox");
                     }
                     agreement = Some((name.ok_or("unnamed_consent_field")?, field.unwrap_or("on")));
@@ -642,22 +693,22 @@ fn offer_from_form(
                 // Unselected optional choices are never submitted.
             }
             ("input" | "button", "submit") => {
-                if !visible(control)
-                    || submit.is_some()
-                    || ["formaction", "formmethod", "formenctype", "formnovalidate"]
-                        .iter()
-                        .any(|attr| value.attr(attr).is_some())
-                {
+                if !visible(control) || submit.is_some() {
                     return Err("ambiguous_submit_button");
                 }
                 let label = submit_caption(control).ok_or("missing_submit_caption")?;
+                submit_disabled = disabled(control);
                 submit = Some((name, field, label));
             }
+            ("button", "button") => {}
             ("textarea", _) if value.attr("readonly").is_some() && name.is_none() => {}
             _ => return Err("unsupported_input_control"),
         }
     }
 
+    if submit_disabled && agreement.is_none() {
+        return Err("disabled_or_scripted_control");
+    }
     let (name, field, label) = submit.ok_or("missing_submit_button")?;
     let known_ltg = ltg
         && normalized(&label)
@@ -669,9 +720,6 @@ fn offer_from_form(
         && fields
             .iter()
             .any(|(key, value)| key == "landing_url" && !value.is_empty());
-    // The Allied Telesis TQ5403 guide, Figure 54, documents a click-through
-    // POST back to the displayed terms page with one submit input labeled
-    // "Agree". The agreement text is irrelevant to the form shape.
     let simple_agreement = method == "POST"
         && value.attr("action").is_none()
         && normalized(&label).is_some_and(|label| label.eq_ignore_ascii_case("Agree"))
@@ -687,13 +735,6 @@ fn offer_from_form(
             .next()
             .is_none();
     let free_offer = method == "POST" && free_offer_label(&label, form);
-    if !free_offer
-        && fields
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case("location"))
-    {
-        return Err("unexpected_location_field");
-    }
     if !(free_offer
         || (!require_free
             && (known_ltg || simple_agreement || connect_label(&label, agreement.is_some()))))
@@ -701,17 +742,16 @@ fn offer_from_form(
         return Err("unrecognized_consent_label");
     }
     if let Some((name, value)) = agreement {
-        fields.push((name.to_owned(), value.to_owned()));
-    }
-    if let Some(name) = name {
-        fields.push((name.to_owned(), field.unwrap_or("").to_owned()));
-    }
-    for (index, (name, _)) in fields.iter().enumerate() {
-        if fields[..index].iter().any(|(prior, _)| prior == name) {
-            return Err("duplicate_field_name");
+        if !fields.iter().any(|(k, _)| k == name) {
+            fields.push((name.to_owned(), value.to_owned()));
         }
     }
-    if fields.len() > 16 || encoded_fields(&fields).len() > MAX_FORM_BYTES {
+    if let Some(name) = name {
+        if !fields.iter().any(|(k, _)| k == name) {
+            fields.push((name.to_owned(), field.unwrap_or("").to_owned()));
+        }
+    }
+    if fields.len() > 64 || encoded_fields(&fields).len() > MAX_FORM_BYTES {
         return Err("form_size_limit");
     }
 
@@ -745,15 +785,17 @@ pub fn accept(http: &mut impl Transport, offer: Offer) -> Result<(), String> {
     let body = encoded_fields(&offer.fields);
     let mut action = offer.action;
     let origin = offer.page.origin().ascii_serialization();
-    let response = if offer.method == "GET" {
-        action.set_query(Some(&body));
+    let mut response = if offer.method == "GET" {
+        if !body.is_empty() {
+            action.set_query(Some(&body));
+        }
         if action.as_str().len() > MAX_URL_BYTES {
             return Err("Portal request is too large.".into());
         }
         http.request(
             "GET",
             action.as_str(),
-            &[("Cache-Control", "no-store")],
+            &[("Cache-Control", "no-store"), ("Referer", offer.page.as_str())],
             &[],
         )
     } else {
@@ -770,6 +812,27 @@ pub fn accept(http: &mut impl Transport, offer: Offer) -> Result<(), String> {
         )
     }
     .map_err(|_| "Could not reach the Wi-Fi sign-in page.".to_owned())?;
+
+    // Follow up to MAX_REDIRECTS controller grant redirects (Cisco/Aruba/Meraki),
+    // stopping if the portal redirects straight back to the connectivity probe.
+    let probe = Url::parse(PROBE).expect("static portal probe URL");
+    let mut current_url = action;
+    for _ in 0..MAX_REDIRECTS {
+        if !redirect(response.status) {
+            break;
+        }
+        let Some(next) = header(&response, "location").and_then(|v| resolved(&current_url, v)) else {
+            break;
+        };
+        if same_origin(&next, &probe) {
+            break;
+        }
+        current_url = next;
+        match http.request("GET", current_url.as_str(), &[("Cache-Control", "no-store")], &[]) {
+            Ok(next_resp) => response = next_resp,
+            Err(_) => break,
+        }
+    }
 
     if (200..300).contains(&response.status) || redirect(response.status) {
         Ok(())

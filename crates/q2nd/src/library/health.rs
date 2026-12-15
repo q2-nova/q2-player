@@ -21,7 +21,7 @@ use std::time::Duration;
 /// One ping attempt, all of it. Normal pings through Tailscale take well
 /// under a second; this allows a loaded proxy several seconds.
 #[cfg(not(test))]
-pub(super) const PROBE_ATTEMPT: Duration = Duration::from_secs(8);
+pub(super) const PROBE_ATTEMPT: Duration = Duration::from_secs(3);
 #[cfg(test)]
 pub(super) const PROBE_ATTEMPT: Duration = Duration::from_millis(800);
 /// Pause before the second attempt, so one lost ping is not taken as an
@@ -122,6 +122,9 @@ impl Library {
     pub(super) fn background_should_yield(&self) -> bool {
         self.health.foreground.load(Ordering::Acquire) > 0 || self.health.get().0.probing
     }
+
+    /// Whether the underlying network transport is currently down (Wi-Fi off, no IP, or captive portal).
+    pub(crate) fn transport_down(&self) -> bool { self.health.transport_down() }
 
     /// What Settings shows (Offline Mode and doze are the caller's).
     pub fn server_status(&self) -> Status {

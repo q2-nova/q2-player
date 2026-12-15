@@ -120,6 +120,73 @@ impl CardMusic {
         result.song.sort_by(|a, b| by_name(&a.title, &b.title).then_with(|| a.id.cmp(&b.id)));
         (!result.artist.is_empty() || !result.album.is_empty() || !result.song.is_empty()).then_some(result)
     }
+
+    /// All downloaded songs by an artist, sorted by album, track, title.
+    pub(crate) fn artist_songs(&self, id: &str) -> Vec<Song> {
+        let mut songs: Vec<Song> = self.songs.iter().filter(|s| s.artist_id.as_deref() == Some(id)).cloned().collect();
+        songs.sort_by(|a, b| by_name(&a.album, &b.album)
+            .then_with(|| a.track.unwrap_or(u32::MAX).cmp(&b.track.unwrap_or(u32::MAX)))
+            .then_with(|| by_name(&a.title, &b.title)));
+        songs
+    }
+
+    /// Genres present among downloaded songs.
+    pub(crate) fn genres(&self) -> subsonic::Genres {
+        let mut map: HashMap<String, (u32, std::collections::HashSet<&str>)> = HashMap::new();
+        for song in &self.songs {
+            let Some(g) = song.genre.as_deref().map(str::trim).filter(|g| !g.is_empty()) else { continue };
+            let entry = map.entry(g.to_string()).or_insert_with(|| (0, Default::default()));
+            entry.0 += 1;
+            if let Some(aid) = song.album_id.as_deref().filter(|id| !id.is_empty()) {
+                entry.1.insert(aid);
+            }
+        }
+        let mut genre: Vec<subsonic::Genre> = map.into_iter().map(|(value, (song_count, albums))| {
+            subsonic::Genre { value, song_count, album_count: albums.len() as u32 }
+        }).collect();
+        genre.sort_by(|a, b| by_name(&a.value, &b.value));
+        subsonic::Genres { genre }
+    }
+
+    /// Downloaded songs matching a genre (case-insensitive).
+    pub(crate) fn songs_by_genre(&self, genre: &str) -> Vec<Song> {
+        let target = fold(genre);
+        let mut songs: Vec<Song> = self.songs.iter()
+            .filter(|s| s.genre.as_deref().is_some_and(|g| fold(g.trim()) == target))
+            .cloned().collect();
+        songs.sort_by(|a, b| by_name(&a.artist, &b.artist).then_with(|| by_name(&a.title, &b.title)));
+        songs
+    }
+
+    /// Downloaded playlists from offline_sets.
+    pub(crate) fn playlists(&self) -> Vec<subsonic::Playlist> {
+        let by_id: HashMap<&str, &Song> = self.songs.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut pls: Vec<subsonic::Playlist> = self.sets.iter().filter(|s| s.kind == "playlist").map(|set| {
+            let duration: u32 = set.song_ids.iter().filter_map(|id| by_id.get(id.as_str())).map(|s| s.duration).sum();
+            let count = set.song_ids.iter().filter(|id| by_id.contains_key(id.as_str())).count() as u32;
+            subsonic::Playlist {
+                id: set.id.clone(),
+                name: set.name.clone(),
+                song_count: count,
+                duration,
+                cover_art: set.cover_art.clone(),
+                ..Default::default()
+            }
+        }).collect();
+        pls.sort_by(|a, b| by_name(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
+        pls
+    }
+
+    /// Downloaded starred items.
+    pub(crate) fn starred(&self) -> subsonic::Starred {
+        let song: Vec<Song> = self.songs.iter().filter(|s| s.starred.is_some()).cloned().collect();
+        let album_ids: std::collections::HashSet<&str> = song.iter().filter_map(|s| s.album_id.as_deref()).collect();
+        let album: Vec<Album> = self.albums().into_iter().filter(|a| album_ids.contains(a.id.as_str())).collect();
+        let artist_ids: std::collections::HashSet<&str> = song.iter().filter_map(|s| s.artist_id.as_deref()).collect();
+        let artist: Vec<Artist> = self.artists().index.into_iter().flat_map(|i| i.artist)
+            .filter(|a| artist_ids.contains(a.id.as_str())).collect();
+        subsonic::Starred { artist, album, song }
+    }
 }
 
 impl Library {

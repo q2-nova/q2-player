@@ -202,7 +202,7 @@ pub mod calls {
     }
 
     pub fn artist_info(id: &str) -> Call<ArtistInfo> {
-        Call::new(Request::new("getArtistInfo2").param("id", id).param("count", 0), Some("artistInfo2"))
+        Call::new(Request::new("getArtistInfo2").param("id", id).param("count", 20), Some("artistInfo2"))
     }
 
     pub fn album(id: &str) -> Call<AlbumWithSongs> {

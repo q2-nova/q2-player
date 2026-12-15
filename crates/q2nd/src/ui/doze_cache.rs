@@ -5,6 +5,7 @@ use crate::{audio::player::Status, library::{LibError, Library}};
 use std::{sync::Arc, time::Instant};
 use subsonic::Song;
 
+#[derive(Clone)]
 struct Stamp {
     queue: Arc<Vec<Song>>,
     index: usize,
@@ -33,6 +34,7 @@ struct Pending {
 pub(super) struct Cache {
     pending: Option<Pending>,
     ready: Option<(Stamp, u64)>,
+    last_ready: Option<(Stamp, u64)>,
     token: u64,
     revision: u64,
 }
@@ -64,7 +66,9 @@ impl Cache {
         if !stamp.current(status, music, position, self.revision) { return None; }
         let checked = (stamp.at, Arc::as_ptr(&stamp.queue) as usize, stamp.index);
         // Failed reads are a conservative zero, never proof of cached content.
-        self.ready = Some((stamp, result.unwrap_or(0)));
+        let ahead = result.unwrap_or(0);
+        self.last_ready = Some((stamp.clone(), ahead));
+        self.ready = Some((stamp, ahead));
         Some(checked)
     }
     pub(super) fn receive(&mut self, token: u64, status: &Status, music: u32, position: u64) -> Option<(Instant, usize, usize)> {
@@ -85,8 +89,8 @@ impl Cache {
     /// is pending. The retained immutable queue proves intervening content;
     /// subtract it, never add new availability or admit a new sleep from it.
     pub(super) fn carried_ahead(&self, status: &Status, music: u32, position: u64) -> Option<u64> {
-        let (stamp, ahead) = self.ready.as_ref()?;
-        if !Arc::ptr_eq(&stamp.queue, &status.queue) || stamp.music != music || stamp.revision != self.revision
+        let (stamp, ahead) = self.ready.as_ref().or(self.last_ready.as_ref())?;
+        if !Arc::ptr_eq(&stamp.queue, &status.queue) || stamp.music != music
             || status.index < stamp.index || status.index - stamp.index > super::doze::LOOKAHEAD_SONGS { return None; }
         let skipped: u64 = stamp.queue.iter().skip(stamp.index).take(status.index - stamp.index)
             .map(|song| u64::from(song.duration) * 1000).sum();

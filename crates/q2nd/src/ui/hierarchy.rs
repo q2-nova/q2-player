@@ -79,7 +79,7 @@ fn destination_key(dest: &Dest) -> String {
     let mut identity = dest.clone();
     match &mut identity {
         Dest::Settings | Dest::SettingsPage(screens::settings::Page::Root) => return "settings".into(),
-        Dest::Album { name, .. } | Dest::Artist { name, .. } | Dest::Playlist { name, .. } |
+        Dest::Album { name, .. } | Dest::Artist { name, .. } | Dest::ArtistInfo { name, .. } | Dest::Playlist { name, .. } |
         Dest::OfflineSet { name, .. } => name.clear(),
         Dest::Albums { title, .. } | Dest::Similar { title, .. } | Dest::BookInfo { title, .. } => title.clear(),
         Dest::Spoken(screens::spoken::Page::Libraries { title, .. } | screens::spoken::Page::Browse { title, .. }) => title.clear(),
@@ -226,39 +226,11 @@ fn portal_fixtures(app: &mut App, output: &mut String) {
         app.with_screen(id, |screen, ctx| screen.portal_changed(ctx));
     }
 
-    output.push_str("\n## Wi-Fi sign-in and Delta account preparation\n\nGenerated lease and portal states drive the actual Wi-Fi screen and wheel controls. These probes cover the conditional controls, their immediate actions and Back. They do not connect a phone, reach a live provider or check media throughput.\n\n| Flow | Observed control | Wheel, Center or Back result |\n| --- | --- | --- |\n");
+    output.push_str("\n## Wi-Fi sign-in\n\nGenerated lease and portal states drive the actual Wi-Fi screen and wheel controls. These probes cover the conditional controls, their immediate actions and Back. They do not reach a live provider or check media throughput.\n\n| Flow | Observed control | Wheel, Center or Back result |\n| --- | --- | --- |\n");
     app.net = Net::new(app.paths.root.join("generated-wifi"), true, Arc::new(|| {}));
     app.net.simulate_address(None);
     app.push(Box::new(screens::wifi::Wifi::new()));
     assert!(!surface(app).rows.iter().any(|row| row.title == "Wi-Fi Sign-In"));
-    choose(app, "Prepare Delta Sign-In");
-    assert_eq!(top(app), "Prepare Delta Sign-In");
-    assert_eq!(surface(app).rows[0].detail.as_deref(), Some("Join the player's private Wi-Fi on your phone"));
-    choose(app, "Start Phone Setup");
-    publish(app, State::Pairing {
-        ap: "WIFI:T:WPA;S:Generated-WiFi;P:fixture-only;;".into(),
-        page: "http://192.0.2.1:8765/#fixture-only".into(),
-    });
-    let wifi_code = surface(app).state;
-    assert_eq!(wifi_code, "Wi-Fi QR");
-    step(app, Event::Center);
-    let page_code = surface(app).state;
-    assert_eq!(page_code, "Setup QR");
-    step(app, Event::Center);
-    assert_eq!(surface(app).state, wifi_code);
-    step(app, Event::Back);
-    assert_eq!(top(app), "Wi-Fi");
-    assert_eq!(surface(app).rows[surface(app).selected].title, "Prepare Delta Sign-In");
-    output.push_str(&format!("| Delta account prep without an address | Start Phone Setup → {wifi_code} | Center shows {page_code}; Center returns to the Wi-Fi QR; Back cancels and returns to {} |\n", top(app)));
-
-    choose(app, "Prepare Delta Sign-In");
-    choose(app, "Start Phone Setup");
-    app.portal.prepare_fixture();
-    publish(app, State::Prepared);
-    assert_eq!(surface(app).rows[0].title, "Account Ready");
-    choose(app, "Done");
-    assert!(app.portal.has_prepared());
-    output.push_str(&format!("| Account received | Account Ready | Done returns to {} and retains the prepared account |\n", top(app)));
 
     app.net.simulate_address(Some("192.0.2.10"));
     app.portal.observe(&app.net.state());
@@ -298,36 +270,7 @@ fn portal_fixtures(app: &mut App, output: &mut String) {
     output.push_str("| Guest agreement acceptance | Agree | Unverified access offers Retry. Verified access shows Internet Available |\n");
 
     publish(app, State::Delta);
-    assert_eq!(surface(app).rows[0].title, "Use Prepared Account");
-    app.portal.forget_prepared();
-    publish(app, State::Delta);
-    assert_eq!(surface(app).rows[0].title, "Enter Details on Phone");
-    choose(app, "Enter Details on Phone");
-    choose(app, "Start Phone Setup");
-    step(app, Event::Back);
-    assert!(matches!(app.portal.state, State::Checking));
-    publish(app, State::Delta);
-    assert_eq!(top(app), "Delta Wi-Fi");
-    assert!(!app.portal.has_prepared());
-    output.push_str("| Delta phone entry | Enter Details on Phone / Enter SkyMiles Details | Back cancels setup. A fresh check restores the Delta choices on the same network |\n");
-
-    choose(app, "Enter Details on Phone");
-    choose(app, "Start Phone Setup");
-    app.net.simulate_address(Some("192.0.2.11"));
-    app.portal.observe(&app.net.state());
-    app.portal.prepare_fixture();
-    publish(app, State::Prepared);
-    choose(app, "Done");
-    assert!(matches!(app.portal.state, State::Checking));
-    assert!(surface(app).rows.is_empty());
-    publish(app, State::Online);
-    assert_eq!(surface(app).rows[0].title, "Internet Available");
-    assert!(!surface(app).rows.iter().any(|row| row.title == "Use Prepared Account"));
-    assert!(app.portal.has_prepared());
-    publish(app, State::Delta);
-    assert_eq!(surface(app).rows[0].title, "Use Prepared Account");
-    output.push_str("| Account received during Delta sign-in | Done | Rechecks the current link. The prepared account stays available, and its sign-in action appears only after a Delta check |\n");
-
+    assert_eq!(surface(app).rows[0].title, "Enter SkyMiles Details");
     choose(app, "Enter SkyMiles Details");
     assert_eq!(surface(app).state, "Loading");
     step(app, Event::Center);
@@ -337,7 +280,7 @@ fn portal_fixtures(app: &mut App, output: &mut String) {
     publish(app, State::Delta);
     choose(app, "Enter SkyMiles Details");
     assert_eq!(surface(app).state, "Loading");
-    publish(app, State::Failed("Finish sign-in in your browser".into()));
+    publish(app, State::Failed("Delta denied sign-in".into()));
     assert_eq!(surface(app).state, "Retry");
     step(app, Event::Back);
     assert!(matches!(app.portal.state, State::Checking));
@@ -347,21 +290,25 @@ fn portal_fixtures(app: &mut App, output: &mut String) {
     assert_eq!(surface(app).state, "Loading");
     publish(app, State::Credentials);
     let account = top(app);
+    assert_eq!(account, "SkyMiles Account");
     app.handle(UiMsg::ScriptRecordText, &mut crate::platform::Headless { last: None });
     for _ in 0..4 { step(app, Event::Center); }
     app.render();
     let recording = app.script_text().unwrap();
-    assert!(recording["current"].as_array().unwrap().iter().any(|text| text == "••••"));
-    assert!(!recording.to_string().contains("aaaa"));
+    assert!(recording.to_string().contains("aaaa"), "SkyMiles Account should be unmasked on the wheel");
     step(app, Event::CenterLong);
     let password = top(app);
     assert_eq!(password, "SkyMiles Password");
+    for _ in 0..4 { step(app, Event::Center); }
+    app.render();
+    let pw_recording = app.script_text().unwrap();
+    assert!(pw_recording["current"].as_array().unwrap().iter().any(|text| text == "••••"));
     app.text_record = None;
     step(app, Event::Back);
     assert!(matches!(app.portal.state, State::Checking));
     publish(app, State::Delta);
     assert_eq!(top(app), "Delta Wi-Fi");
-    output.push_str(&format!("| Delta direct sign-in | {account} → {password} | The helper checks first. Only its credentials request opens the wheel editor. Return cancels and rechecks {} |\n", top(app)));
+    output.push_str(&format!("| Delta direct sign-in | {account} → {password} | The helper checks first. Account is unmasked; password is masked. Return cancels and rechecks {} |\n", top(app)));
 
     choose(app, "Enter SkyMiles Details");
     publish(app, State::Credentials);
@@ -380,19 +327,6 @@ fn portal_fixtures(app: &mut App, output: &mut String) {
         step(app, Event::CenterLong);
     }
     assert!(matches!(app.portal.state, State::Working));
-    publish(app, State::Delta);
-    app.net.simulate_address(Some("192.0.2.13"));
-    // The new lease is already in the owner snapshot. Its UiMsg::Net is pending.
-    choose(app, "Use Prepared Account");
-    assert!(matches!(app.portal.state, State::Checking));
-    assert!(app.portal.has_prepared());
-    publish(app, State::Delta);
-    choose(app, "Use Prepared Account");
-    assert!(matches!(app.portal.state, State::Working));
-    step(app, Event::Back);
-    assert_eq!(top(app), "Wi-Fi");
-    assert!(app.portal.has_prepared());
-    output.push_str("| Delta prepared-account sign-in | Use Prepared Account | Center rechecks a newly published lease without consuming the account. After Delta is verified, Center begins sign-in. Back before the password prompt returns to Wi-Fi and keeps the account ready |\n");
 }
 fn reset(app: &mut App, scenario: &Scenario, path: &[Event]) {
     let root = app.paths.root.clone();

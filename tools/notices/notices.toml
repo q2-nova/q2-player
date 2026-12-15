@@ -1,0 +1,30 @@
+# Third-party notices of q2nd and q2-portal (tools/third_party_notices.py;
+# cargo-about reads about.toml beside this file).
+
+cargo_about = "0.9.3"
+
+first_party = [
+    "q2nd",
+    "q2-portal",
+    "q2-portal-trace",
+    "subsonic",
+    "q2-machines",
+    "q2-bt",
+    "q2-aac",
+    "q2-aptx",
+    "q2-ldac",
+]
+
+[binaries.q2nd]
+manifest = "crates/q2nd/Cargo.toml"
+no_default_features = true
+
+[binaries.q2-portal]
+manifest = "crates/portal/Cargo.toml"
+
+[[bundled]]
+package = "q2nd"
+name = "sonic"
+source = "crates/q2nd/vendor/sonic"
+license = "Apache-2.0"
+files = ["crates/q2nd/vendor/sonic/LICENSE"]

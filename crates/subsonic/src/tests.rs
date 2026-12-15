@@ -273,7 +273,7 @@ fn image_url_size_and_scheme_are_bounded() {
 #[test]
 fn artist_info_prefers_small_images_and_tolerates_missing_fields() {
     let call = calls::artist_info("artist");
-    assert_eq!(call.request.cache_key(), "getArtistInfo2?id=artist&count=0");
+    assert_eq!(call.request.cache_key(), "getArtistInfo2?id=artist&count=20");
     let info = call.parse(&serde_json::json!({"artistInfo2": {
         "smallImageUrl": "small", "mediumImageUrl": "", "largeImageUrl": "large"
     }})).unwrap();

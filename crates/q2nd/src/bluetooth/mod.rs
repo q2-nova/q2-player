@@ -1482,7 +1482,21 @@ fn run(blocking: &Blocking, session: &Session, options: &Options, woken: &PipeRe
         telemetry.update(now, &host, media.as_mut(), snapshot, latest.0, latest.2);
         // The restore/correction was queued after host.poll. Write it before sleeping on an idle link.
         if flush_volume { continue }
-        let mut timeout = deadline.map_or(1000, |at| at.saturating_sub(now)).min(1000);
+        let idle_cap = if host.ready()
+            && media.is_none()
+            && !host.scanning()
+            && host.paging().is_none()
+            && !host.linked()
+            && user_connect.is_none()
+            && auto_connect.is_none()
+            && !discovering
+            && matches!(shared.state.lock().unwrap().link, Link::Idle)
+        {
+            10_000
+        } else {
+            1000
+        };
+        let mut timeout = deadline.map_or(idle_cap, |at| at.saturating_sub(now)).min(idle_cap);
         if let Some(at) = save_at { timeout = timeout.min(at.saturating_duration_since(Instant::now()).as_millis() as u64 + 1); }
         if let Some(at) = wake_at_us { timeout = timeout.min(at.saturating_sub(now_us).div_ceil(1000)); }
         if stopping.is_some() { timeout = timeout.min(20); }

@@ -538,6 +538,12 @@ fn main() {
         if code != 0 { std::process::exit(code); }
         return;
     }
+    if let Err(error) = platform.finish_startup() {
+        log::error!("Startup mixer failed: {error}");
+        drop(font_load);
+        drop(platform);
+        std::process::exit(finish_observers(&ui_runtime, 1));
+    }
 
     let notify = |msg: fn() -> UiMsg| {
         let tx = Mutex::new(tx.clone());
@@ -818,8 +824,12 @@ async fn run(app: &mut App, platform: &mut dyn Platform, rx: &mut ui::UiRx, trac
             let frame = app.render();
             let drawn=trace.as_ref().map(|_| std::time::Instant::now());
             if let Err(error) = platform.present(frame).await {
-                log::error!("KMS presentation failed: {error}");
-                return 1;
+                log::warn!("KMS presentation failed ({error}); retrying modeset once");
+                platform.set_screen_async(true).await;
+                if let Err(retry_error) = platform.present(frame).await {
+                    log::error!("KMS presentation failed after retry: {retry_error}");
+                    return 1;
+                }
             }
             app.presentation_completed();
             if let Some(trace)=trace {
@@ -842,8 +852,16 @@ async fn request(app: &mut App, platform: &mut dyn Platform, r: Request) -> Opti
                 platform.set_screen_async(false).await;
                 platform.power_off().await
             } else {
+                health::pulse();
+                app.net.pause_for_sleep_async().await;
+                let bt_was_on = app.config.bluetooth.enabled;
+                if bt_was_on { app.bluetooth.set_enabled(false); }
                 platform.blank_for_suspend().await;
-                platform.suspend().await
+                let suspend_result = platform.suspend().await;
+                health::pulse();
+                app.net.resume_after_sleep();
+                if bt_was_on { app.bluetooth.set_enabled(true); }
+                suspend_result
             };
             let returned = if off { None } else { platform.take_resume_return() };
             if !platform.controls_ready() {

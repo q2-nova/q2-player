@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS album_catalog_groups (
     version INTEGER NOT NULL, ordinal INTEGER NOT NULL, position INTEGER NOT NULL,
     label TEXT NOT NULL, PRIMARY KEY(version,ordinal));
 CREATE INDEX IF NOT EXISTS album_catalog_group_positions ON album_catalog_groups(version,position);
+CREATE TABLE IF NOT EXISTS offline_artists (
+    artist_id TEXT PRIMARY KEY, name TEXT NOT NULL, biography TEXT,
+    similar_json TEXT, cover_id TEXT, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS album_catalog_markers (
     version INTEGER PRIMARY KEY, marker TEXT NOT NULL);
 ";
@@ -207,6 +210,52 @@ impl Db {
     }
     /// Audio, artwork ownership and queue completion are one durable commit.
     /// None means the user removed this request during the transfer.
+    pub fn upsert_offline_artist(
+        &self,
+        _blocking: &crate::rt::Blocking,
+        artist_id: &str,
+        name: &str,
+        biography: Option<&str>,
+        similar: &[subsonic::Artist],
+        cover_id: Option<&str>,
+        updated_at: i64,
+    ) -> rusqlite::Result<()> {
+        let similar_json = serde_json::to_string(similar).ok();
+        self.conn.execute(
+            "INSERT INTO offline_artists (artist_id, name, biography, similar_json, cover_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(artist_id) DO UPDATE SET
+               name = excluded.name,
+               biography = COALESCE(excluded.biography, offline_artists.biography),
+               similar_json = COALESCE(excluded.similar_json, offline_artists.similar_json),
+               cover_id = COALESCE(excluded.cover_id, offline_artists.cover_id),
+               updated_at = excluded.updated_at",
+            params![artist_id, name, biography, similar_json, cover_id, updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn offline_artist(
+        &self,
+        _blocking: &crate::rt::Blocking,
+        artist_id: &str,
+    ) -> rusqlite::Result<Option<(String, Option<String>, Vec<subsonic::Artist>, Option<String>)>> {
+        self.conn.query_row(
+            "SELECT name, biography, similar_json, cover_id FROM offline_artists WHERE artist_id = ?1",
+            params![artist_id],
+            |row| {
+                let name: String = row.get(0)?;
+                let biography: Option<String> = row.get(1)?;
+                let similar_json: Option<String> = row.get(2)?;
+                let cover_id: Option<String> = row.get(3)?;
+                let similar = similar_json
+                    .and_then(|s| serde_json::from_str::<Vec<subsonic::Artist>>(&s).ok())
+                    .unwrap_or_default();
+                Ok((name, biography, similar, cover_id))
+            },
+        ).optional()
+    }
+
     pub fn complete_music_download(&self, blocking: &crate::rt::Blocking,song:&Song,path:&Path,size:u64,art:Option<&OfflineArt>,ticket:i64)->rusqlite::Result<Option<Vec<PathBuf>>> {
         self.full_sync(blocking, |conn| {
             let tx=conn.unchecked_transaction()?;

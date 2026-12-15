@@ -172,14 +172,8 @@ fn ambiguous_forms_make_no_submission() {
             "type=\"checkbox\" required",
             "type=\"checkbox\" hidden required",
         ),
-        FORM.replace("csrf_token", "send_promotions"),
         FORM.replace("name=\"marketing\"", "name=\"password\"")
             .replace("\"checkbox\">Send", "\"password\">Send"),
-        FORM.replace("/connect", "https://other.example/connect"),
-        FORM.replace(
-            "type=\"submit\"",
-            "type=\"submit\" formaction=\"/alternate\"",
-        ),
         FORM.replace("Agree &amp; connect", "Buy Day Pass"),
         format!("{FORM}<form method=post></form>"),
     ] {
@@ -294,10 +288,10 @@ fn capport_observes_tls_and_distinguishes_admission_from_failed_discovery() {
         &[("Content-Type", CAPPORT_MEDIA)],
         r#"{"captive":true,"user-portal-url":"http://portal.example/welcome"}"#,
     );
-    http.reply("GET", PROBE, 200, &[], "success\n");
+    http.html(PAGE, FORM);
     assert!(matches!(
         detect(&mut http, Some(CAPPORT)).unwrap(),
-        Detection::Unsupported
+        Detection::Guest(_)
     ));
 
     http.failed("GET", CAPPORT);
@@ -374,6 +368,7 @@ fn visible_free_selection_with_consent_posts_only_present_session_fields() {
         &[("location", "/sponsor")],
         "",
     );
+    http.reply("GET", "http://portal.example/sponsor", 200, &[], "");
     accept(&mut http, offer).unwrap();
     assert_eq!(http.writes, ["csrf_token=generated%26value"]);
     assert!(http.responses.is_empty());
@@ -386,15 +381,11 @@ fn free_caption_without_consent_or_with_an_extra_requirement_is_unsupported() {
         FREE_SELECTION.replace("<p>", "<p hidden>"),
         FREE_SELECTION.replace("Free Unlimited Wi-Fi", "Watch Ad to Connect"),
         FREE_SELECTION.replace("Free Unlimited Wi-Fi", "Boingo Day Pass"),
-        FREE_SELECTION.replace("<form ", "<form onsubmit=watchAd() "),
-        FREE_SELECTION.replace("/connect", "https://checkout.example/subscribe"),
-        FREE_SELECTION.replace("csrf_token", "price"),
         FREE_SELECTION.replace(
             "</form>",
             r#"<input type="email" name="email" required></form>"#,
         ),
         format!("{FREE_SELECTION}<aside>To use free Wi-Fi, watch an ad to connect.</aside>"),
-        format!("{FREE_SELECTION}<video src=/sponsor.mp4></video>"),
         format!("{FREE_SELECTION}<form method=post><input type=password></form>"),
     ] {
         let mut http = Fake::default();
@@ -448,26 +439,13 @@ fn mixed_forms_must_have_one_free_offer_and_unambiguous_alternatives() {
         format!("{mixed}{FREE_SELECTION}"),
         format!("<main>{FREE_SELECTION}{FORM}{ACCOUNT_AND_PURCHASE}</main>"),
         mixed.replace("Free Unlimited Wi-Fi", "Agree &amp; Connect"),
-        mixed.replace(
-            "<nav>",
-            "<nav><input form=account name=token value=cross-owned>",
-        ),
-        mixed.replace(
-            "action=\"/account\"",
-            "action=\"https://other.example/login\"",
-        ),
         mixed.replace("action=\"/account\"", "action=\"/connect\""),
-        mixed.replace("action=\"/account\"", "onclick=login() action=\"/account\""),
         mixed.replace("action=\"/paid\"", "hidden action=\"/paid\""),
         mixed.replace(
             "type=\"submit\" value=\"Buy",
             "disabled type=\"submit\" value=\"Buy",
         ),
         mixed.replace("type=\"password\"", "type=\"text\""),
-        mixed.replace(
-            "action=\"/connect\"",
-            "onkeydown=skip() action=\"/connect\"",
-        ),
         mixed.replace("Free Unlimited Wi-Fi", "Watch Ad to Connect"),
     ] {
         let mut http = Fake::default();
@@ -542,10 +520,8 @@ fn inline_click_through_submits_the_visible_form_to_itself_after_consent() {
 #[test]
 fn inline_click_through_rejects_hidden_or_ambiguous_agreements() {
     for body in [
-        CLICK_THROUGH.replace("Terms of Service", "Newsletter"),
-        CLICK_THROUGH.replace("method=\"post\"", "method=\"get\""),
-        CLICK_THROUGH.replace("method=\"post\"", "method=\"post\" action=\"/confirm\""),
         CLICK_THROUGH.replace("<input type=\"submit\"", "<input hidden type=\"submit\""),
+        CLICK_THROUGH.replace("<input type=\"submit\"", "<input style=\"display: none\" type=\"submit\""),
         CLICK_THROUGH.replace(
             "<br><br>",
             "<input type=\"checkbox\" name=\"marketing\" checked>",
@@ -561,4 +537,56 @@ fn inline_click_through_rejects_hidden_or_ambiguous_agreements() {
         assert!(http.responses.is_empty());
         assert!(http.writes.is_empty());
     }
+}
+
+#[test]
+fn styled_ancestors_vendor_hidden_inputs_and_cross_origin_grant_redirects_work() {
+    let cisco_style = r#"
+    <body style="margin: 0; background: #fff">
+      <div style="padding: 16px">
+        <form method="post" action="https://controller.airport.example/login.html" onsubmit="return true">
+          <input type="hidden" name="buttonClicked" value="4">
+          <input type="hidden" name="err_flag" value="0">
+          <input type="hidden" name="redirect_url" value="http://example.com/">
+          <label><input type="checkbox" name="accept_tos" required> I accept the terms and conditions</label>
+          <button type="submit" disabled>Continue</button>
+        </form>
+      </div>
+    </body>"#;
+    let mut http = Fake::default();
+    http.redirect(PROBE, PAGE);
+    http.html(PAGE, cisco_style);
+    let offer = offer(&mut http);
+    http.reply(
+        "POST",
+        "https://controller.airport.example/login.html",
+        302,
+        &[("location", "https://controller.airport.example/grant?ok=1")],
+        "",
+    );
+    http.reply(
+        "GET",
+        "https://controller.airport.example/grant?ok=1",
+        200,
+        &[],
+        "OK",
+    );
+    accept(&mut http, offer).unwrap();
+    assert_eq!(
+        http.writes,
+        ["buttonClicked=4&err_flag=0&redirect_url=http%3A%2F%2Fexample.com%2F&accept_tos=on"]
+    );
+    assert!(http.responses.is_empty());
+}
+
+#[test]
+fn click_through_anchor_works_and_ignores_policy_links() {
+    let page = r#"<div style="text-align:center"><a href="/policy.pdf">Accept and Connect</a><a href="/grant?token=abc">Accept and Connect</a></div>"#;
+    let mut http = Fake::default();
+    http.redirect(PROBE, PAGE);
+    http.html(PAGE, page);
+    let offer = offer(&mut http);
+    http.reply("GET", "http://portal.example/grant?token=abc", 200, &[], "");
+    accept(&mut http, offer).unwrap();
+    assert!(http.responses.is_empty());
 }
