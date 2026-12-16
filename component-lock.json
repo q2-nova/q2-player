@@ -1,11 +1,11 @@
 {
-  "linux": "c0129102566901f50816189b5a69a204257dd238",
+  "linux": "b8334fe1a8090e294791ac5cb0b616ab5e99138b",
   "qemu": "449ba0ee3fe0efe53d07b80e19b3497801ee26b8",
   "llvm-project": "930e0ff819e61ab7894f0a2f216c2291dd58f270",
   "rust": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
   "buildroot": "53a6f8c6065bae077acf4f4eda5f47b9dbf37861",
   "qemu-os-compat": "702a95e8a6101f83e171423b1e7078b91a77d0b7",
-  "q2-os": "aebfea24279f9d6ad8b738a4f7c44c6015d49534",
+  "q2-os": "5d6d505285c6354b0355c98c8a8f0f9b3b600004",
   "q2-toolchain": "be5493fd0017c0de5d5c161b09c5d5ef2a7d402c",
   "tsrs": "a35ec49bea26c93d07a7269cfe6c27fec0d7f82c"
 }
