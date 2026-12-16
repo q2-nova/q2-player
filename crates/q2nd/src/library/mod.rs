@@ -721,16 +721,26 @@ impl Library {
 
     fn open_with_auto_sync(paths: Paths, config: &Config, notify: Arc<dyn Fn(LibEvent) + Send + Sync>, automatic: bool) -> Arc<Library> {
         let (lib, prefetch_rx) = Self::create(paths, config, notify);
-        art::ArtCache::start(&lib);
-        downloads::start(&lib);
-        lib.start_spoken_downloads();
-        Library::start_prefetch(&lib, prefetch_rx);
-        Library::start_sync(&lib);
-        Library::start_direct_listens(&lib);
-        if automatic { shelf_auto_sync::start(&lib); layout::start(&lib); offline_groups::start(&lib); }
-        metadata::Warmer::start(&lib);
-        crate::record_profile_stage("profile-library-workers-returned");
+        Self::start_background_workers(&lib, prefetch_rx, automatic);
         lib
+    }
+
+    /// Starts art/download/sync/warmer workers. Kept separate from [`Self::create`] so
+    /// interactive startup can present its first frame before background work begins.
+    pub(crate) fn start_background_workers(
+        lib: &Arc<Library>,
+        prefetch_rx: tokio::sync::watch::Receiver<Option<Vec<Song>>>,
+        automatic: bool,
+    ) {
+        art::ArtCache::start(lib);
+        downloads::start(lib);
+        lib.start_spoken_downloads();
+        Library::start_prefetch(lib, prefetch_rx);
+        Library::start_sync(lib);
+        Library::start_direct_listens(lib);
+        if automatic { shelf_auto_sync::start(lib); layout::start(lib); offline_groups::start(lib); }
+        metadata::Warmer::start(lib);
+        crate::record_profile_stage("profile-library-workers-returned");
     }
 
     /// Construction separated from worker startup so lifecycle controls can

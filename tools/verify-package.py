@@ -259,26 +259,37 @@ def boot(args, fmt, pins):
             (packed / 'rootfs.squashfs').write_bytes(blobs[fmt.ROOTFS])
             stock_root(packed, pins, receipt['player_commit'], report['version'])
     (work / 'xImage').write_bytes(blobs[fmt.KERNEL])
-    seed = work / 'userdata'
-    seed.mkdir()
-    (work / 'volume.cfg').write_text('[user_data]\nmode=ubi\nimage=userdata.ubifs\nvol_id=0\n'
-                                     'vol_type=dynamic\nvol_name=user_data\nvol_size=16MiB\n'
-                                     'vol_flags=autoresize\n')
-    subprocess.run(['podman','build','-q','--iidfile',work / 'mtd-image',
-                    '-f',args.os_repo / 'os/install/TelemetryFixture.Containerfile',
-                    args.os_repo / 'os/install'],check=True)
-    subprocess.run(['podman','run','--rm','--network=none','--security-opt','label=disable',
-                    '-v',f'{work}:/fixture','-w','/fixture',(work/'mtd-image').read_text().strip(),
-                    'sh','-ec','mkfs.ubifs -U -r userdata -m 2048 -e 126976 -c 198 -o userdata.ubifs && '
-                    'ubinize -o userdata.ubi -m 2048 -p 131072 -s 2048 volume.cfg'],check=True)
+    volume_cfg = ('[user_data]\nmode=ubi\nimage=userdata.ubifs\nvol_id=0\n'
+                  'vol_type=dynamic\nvol_name=user_data\nvol_size=16MiB\n'
+                  'vol_flags=autoresize\n')
+    containerfile = args.os_repo / 'os/install/TelemetryFixture.Containerfile'
+    ubi_key = sha(containerfile.read_bytes() + volume_cfg.encode())[:16]
+    ubi_cache_dir = ROOT / 'build/qemu-userdata-cache' / ubi_key
+    cached_ubi = ubi_cache_dir / 'userdata.ubi'
+    if not cached_ubi.is_file():
+        ubi_cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ubi_cache_dir, prefix='.build-') as tmp_ubi_dir:
+            tmp_ubi = Path(tmp_ubi_dir)
+            (tmp_ubi / 'userdata').mkdir()
+            (tmp_ubi / 'volume.cfg').write_text(volume_cfg)
+            subprocess.run(['podman', 'build', '-q', '--iidfile', tmp_ubi / 'mtd-image',
+                            '-f', containerfile, args.os_repo / 'os/install'], check=True)
+            subprocess.run(['podman', 'run', '--rm', '--network=none', '--security-opt', 'label=disable',
+                            '-v', f'{tmp_ubi}:/fixture', '-w', '/fixture',
+                            (tmp_ubi / 'mtd-image').read_text().strip(),
+                            'sh', '-ec',
+                            'mkfs.ubifs -U -r userdata -m 2048 -e 126976 -c 198 -o userdata.ubifs && '
+                            'ubinize -o userdata.ubi -m 2048 -p 131072 -s 2048 volume.cfg'], check=True)
+            (tmp_ubi / 'userdata.ubi').replace(cached_ubi)
+    userdata_ubi = cached_ubi.read_bytes()
     nand_path = work / 'nand.img'
     with nand_path.open('xb') as nand:
         block = bytes([255]) * (1024 * STRIDE)
-        for _ in range(128):
+        for _ in range(64):
             nand.write(block)
         write_pages(nand, 0x100000, 6*1024**2, blobs[fmt.KERNEL])
         write_pages(nand, 0x700000, 75*1024**2, blobs[fmt.ROOTFS])
-        write_pages(nand, 0x6440000, 0x18c0000, (work/'userdata.ubi').read_bytes())
+        write_pages(nand, 0x6440000, 0x18c0000, userdata_ubi)
     console = work / 'serial.log'
     binary = args.qemu.resolve()
     if args.native_qemu:
@@ -292,7 +303,7 @@ def boot(args, fmt, pins):
         if not args.native_qemu or not data.is_dir():
             raise ValueError('native QEMU data must name an existing directory')
         command += ['-L', data.resolve()]
-    cmd = [*command, '-M','q2', '-m','128M','-smp','2','-display','none','-monitor','none',
+    cmd = [*command, '-M','q2,nand-ds35q1ga=on', '-m','128M','-smp','2','-display','none','-monitor','none',
            '-nic','none','-serial','stdio','-kernel','xImage','-drive','if=mtd,format=raw,file=nand.img']
     with console.open('xb') as output:
         proc = subprocess.Popen(cmd,cwd=work,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT)

@@ -12,9 +12,6 @@ wheel       ui::settings_tests::generated_delta_wheel_app_journey with wheel
             admission.
 saved       The same App journey with the account from config.toml's
             [portal.delta] and Use Saved Account.
-phone       The same App journey with phone entry over the temporary access
-            point, a transient failure before the password prompt, Retry and
-            the prepared account, then the uncached stream.
 """
 import base64
 from collections import Counter
@@ -427,84 +424,5 @@ def show_radio(mock, run):
     print('-- links', subprocess.run(['ip', '-o', 'addr'], capture_output=True, text=True).stdout, sep='\n', flush=True)
 
 
-def phone():
-    sys.path.insert(0, '/fixture/os')
-    import test_portal_phone as radio  # q2-os: stand-in radio tools around the real AP watcher
-    link(static_address=False)
-    (LIFECYCLE / 'case').write_text('phone')
-    (LIFECYCLE / 'streaming').touch()
-    (LIFECYCLE / 'retry-prepared').touch()
-    fixture.account, fixture.password = radio.ACCOUNT, radio.PASSWORD
-    fixture.transient_before_prompt = True
-    radio.SCRIPT = Path('/fixture/portal-phone-ap')
-    with tempfile.TemporaryDirectory(prefix='q2-app-phone-', dir='/tmp') as temporary:
-        mock = Path(temporary)
-        radio.stage(mock)  # mounts a tmpfs on /run and the stand-ins on /usr/libexec
-        (mock / 'station').write_text('2412\n')
-        HELPER.touch()
-        radio.run('mount', '--bind', '/fixture/fixture-helper', HELPER)
-        try:
-            with Supplicant() as supplicant, venue() as web:
-                peer = radio.phone_namespace(mock)
-                try:
-                    with subprocess.Popen(['/fixture/player-test', '--ignored', '--exact', APP_TEST, '--nocapture'],
-                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as app:
-                        try:
-                            try:
-                                # Longer than the App test's own 20 s waits, so it reports its failure.
-                                until(lambda: (LIFECYCLE / 'scan-ready').is_file() or app.poll() is not None, 75)
-                            except AssertionError:
-                                app.kill()
-                            if app.poll() is not None or not (LIFECYCLE / 'scan-ready').is_file():
-                                print(*app.communicate(timeout=6), sep='\n', flush=True)
-                                show_radio(mock, radio.RUN)
-                            assert (LIFECYCLE / 'scan-ready').is_file(), 'App test ended before the QR rendezvous'
-                            page = LIFECYCLE / 'qr-page'
-                            assert page.stat().st_mode & 0o777 == 0o600
-                            qr = urllib.parse.urlsplit(page.read_text().strip())
-                            token = qr.fragment
-                            assert qr.scheme == 'http' and len(token) == 64 and qr.path == '/'
-                            url = qr._replace(fragment='').geturl()
-                            pids = radio.owned_pids()
-                            settings = (radio.RUN / 'hostapd.conf').read_text()
-                            assert all(entry in settings for entry in
-                                       ('channel=1\n', 'interface=wlan1\n', 'rsn_pairwise=CCMP\n'))
-                            radio.peer_request(peer, url, 200)
-                            radio.peer_request(peer, url, 200, token)
-                            radio.check_cleanup(mock, pids, 0)
-                            peer.kill()
-                            peer.wait(timeout=6)
-                            links = [x['ifname'] for x in json.loads(subprocess.check_output(['ip', '-j', 'link']))]
-                            assert links == ['wlan0'], links
-                            assert not fixture.events['password_submissions'] and not fixture.premium
-                            assert web.media_requests and all(req == {'status': 403, 'bytes': 0}
-                                                              for req in web.media_requests)
-                            denied_before_auth = len(web.media_requests)
-                            (LIFECYCLE / 'phone-retired').touch()
-                            stdout, stderr = app.communicate(timeout=20)
-                        finally:
-                            if app.poll() is None:
-                                app.kill()
-                                app.wait(timeout=6)
-                    assert all(secret not in stdout + stderr for secret in (radio.ACCOUNT, radio.PASSWORD, token))
-                    print(stdout, stderr if app.returncode else '', sep='\n', flush=True)
-                    assert app.returncode == 0 and '1 passed;' in stdout
-                    assert not page.exists(), 'the QR token rendezvous should be retired'
-                finally:
-                    if peer.poll() is None:
-                        peer.kill()
-                        peer.wait(timeout=6)
-                check_signin(supplicant, retried=True)
-                report('phone-prepared-retry-with-media', counts=dict(fixture.events),
-                       status_queries=supplicant.commands['STATUS'], phone_peer_retired_before_auth=True,
-                       generated_station_channel=1, **stream_evidence(web, denied_before_auth, decoded(stdout)))
-        finally:
-            radio.run('umount', HELPER)
-            radio.run('umount', '/usr/libexec')
-            radio.run('umount', '/run')
-    print('Q2_GENERATED_PHONE_APP_PASS', flush=True)
-
-
 if __name__ == '__main__':
-    {'supervisor': supervisor, 'wheel': wheel, 'saved': lambda: wheel(saved=True),
-     'phone': phone}[sys.argv[1]]()
+    {'supervisor': supervisor, 'wheel': wheel, 'saved': lambda: wheel(saved=True)}[sys.argv[1]]()

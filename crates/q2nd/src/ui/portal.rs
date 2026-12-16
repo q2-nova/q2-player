@@ -484,6 +484,7 @@ async fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn repeated_notification_does_not_reprobe_and_old_result_cannot_follow_a_roam() {

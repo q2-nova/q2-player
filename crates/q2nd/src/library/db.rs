@@ -13,6 +13,9 @@ mod auto_downloads;
 mod generated;
 pub(super) mod mix_space;
 
+/// Bump whenever any DDL statement in `SCHEMA` or submodule schemas changes.
+const SCHEMA_VERSION: i32 = 1;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS spoken_download_queue (ticket INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL, logical TEXT NOT NULL UNIQUE, item TEXT NOT NULL, episode TEXT, title TEXT NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS spoken_downloads (id TEXT PRIMARY KEY, logical TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL);
@@ -368,7 +371,16 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "cache_size", -cache_kib())?;
-        conn.execute_batch(SCHEMA).and_then(|_| conn.execute_batch(offline_groups::SCHEMA)).and_then(|_| conn.execute_batch(auto_downloads::SCHEMA)).and_then(|_| conn.execute_batch(mix_space::SCHEMA))?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(SCHEMA)
+                .and_then(|_| tx.execute_batch(offline_groups::SCHEMA))
+                .and_then(|_| tx.execute_batch(auto_downloads::SCHEMA))
+                .and_then(|_| tx.execute_batch(mix_space::SCHEMA))?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
         Ok(Db { conn, shelf_generation: None, catalog_leases: Default::default(), catalog_build: None })
     }
 
@@ -2096,6 +2108,44 @@ mod tests {
         assert_eq!(p.len(), 1);
         db.drop_pending(&crate::rt::Blocking::dedicated_thread(), p[0].0);
         assert!(db.pending(&crate::rt::Blocking::dedicated_thread(), 10).is_empty());
+    }
+
+    #[test]
+    fn open_tracks_schema_version_and_skips_ddl_on_reopen() {
+        let base = std::env::var_os("Q2_GENERATED_TEST_ROOT").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/perf/tests"));
+        let root = base.join(format!("db-schema-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("library.sqlite");
+        let blocking = crate::rt::Blocking::dedicated_thread();
+        let table_exists = |conn: &Connection| -> bool {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='spoken_observed')",
+                [],
+                |row| row.get(0),
+            ).unwrap()
+        };
+        {
+            let db = Db::open(&blocking, &path).unwrap();
+            let version: i32 = db.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+            assert_eq!(version, super::SCHEMA_VERSION);
+            assert!(table_exists(&db.conn));
+            db.queue_download(&blocking, &song("keep"));
+            db.conn.execute("DROP TABLE spoken_observed", []).unwrap();
+        }
+        {
+            let db = Db::open(&blocking, &path).unwrap();
+            assert_eq!(db.next_download(&blocking).unwrap().id, "keep");
+            assert!(!table_exists(&db.conn), "DDL must be skipped when user_version matches");
+            db.conn.pragma_update(None, "user_version", 0).unwrap();
+        }
+        {
+            let db = Db::open(&blocking, &path).unwrap();
+            let version: i32 = db.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+            assert_eq!(version, super::SCHEMA_VERSION);
+            assert!(table_exists(&db.conn), "stale user_version must re-run DDL");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

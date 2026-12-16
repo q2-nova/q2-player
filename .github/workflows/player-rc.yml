@@ -72,7 +72,10 @@ jobs:
           jq '{profile_sha256, training_version, minutes, coverage: .coverage.total, hot_paths_missing: .coverage.hot_paths_missing}' \
             build/pgo/receipt.json >> "$GITHUB_STEP_SUMMARY"
       - name: Install cargo-about for third-party notices
-        run: cargo install --locked cargo-about --version 0.9.3 --features cli
+        run: |
+          nightly=$(jq -er .rust_toolchain build/rc-inputs/q2-os/os/sources.json)
+          about_ver=$(python3 -c "import tomllib; print(tomllib.load(open('tools/notices/notices.toml', 'rb'))['cargo_about'])")
+          cargo "+$nightly" install --locked cargo-about --version "$about_ver" --features cli
       - name: Build the paired target with the profile
         run: |
           python3 tools/build-target.py --component-lock build/rc-inputs/component-lock.json \

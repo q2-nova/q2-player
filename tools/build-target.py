@@ -211,7 +211,9 @@ def main():
     notices_meta = None
     if not args.profile_generate:
         import third_party_notices
-        std_lib = compiler / 'install/lib/rustlib/src/rust/library'
+        std_lib = compiler / 'lib/rustlib/src/rust/library'
+        if not std_lib.is_dir():
+            raise ValueError(f'Rust std library sources required for third-party notices: {std_lib}')
         for name in packages:
             notices_path = out / f'{name}.THIRD-PARTY-NOTICES'
             text, summary = third_party_notices.generate(
@@ -219,7 +221,7 @@ def main():
                 features=tuple(features[name]),
                 no_default_features=(name == 'q2nd'),
                 toolchain=rust_toolchain,
-                std_library=std_lib if std_lib.is_dir() else None,
+                std_library=std_lib,
                 std_features=('panic-unwind', 'backtrace', 'backtrace-trace-only'),
             )
             notices_path.write_text(text, encoding='utf-8')

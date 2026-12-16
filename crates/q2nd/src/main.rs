@@ -551,8 +551,17 @@ fn main() {
             let _ = tx.lock().unwrap().send(msg());
         }
     };
-    // Networking starts before the library opens (about 1.1 s on the Q2), so
-    // Wi-Fi association and Tailscale overlap it (startup hunt 2026-11-10).
+    let (lib, prefetch_rx) = {
+        let tx = Mutex::new(tx.clone());
+        library::Library::create(
+            paths.clone(),
+            &config,
+            Arc::new(move |ev| {
+                let _ = tx.lock().unwrap().send(UiMsg::Lib(ev));
+            }),
+        )
+    };
+    log_startup("library ready");
     let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
     let real_network = args.mode == Mode::Mainline;
     let network_dir = if args.mode == Mode::Mainline { PathBuf::from("/usr/libexec/q2-network") } else { app_dir.clone() };
@@ -564,29 +573,10 @@ fn main() {
     let net = if args.mode == Mode::Mainline && installed && std::path::Path::new("/state/network").is_dir() {
         net.with_autostart(net::AUTOSTART.into())
     } else { net };
-    if config.wifi.enabled {
-        ui_runtime.block_on(net.set_enabled_async(true, &config.wifi.networks));
-    } else if args.mode == Mode::Mainline {
-        // The kernel powers the Wi-Fi chip when it enumerates its SDIO host at
-        // boot. With Wi-Fi off, the helper's down powers it off again
-        // (39 mW); nothing else would.
-        ui_runtime.block_on(net.set_enabled_async(false, &[]));
-    }
     let tail_state = if args.mode == Mode::Mainline { PathBuf::from("/state/network/tailscale") }
         else { paths.root.join("tailscale") };
-    let mut tailscale = tailscale::Tailscale::new_notifying(network_dir, tail_state, !real_network, config.tailscale.enabled, Arc::new(notify(|| UiMsg::Tailscale)));
+    let mut tailscale = tailscale::Tailscale::new_notifying(network_dir, tail_state, !real_network, false, Arc::new(notify(|| UiMsg::Tailscale)));
     log_startup("network ready");
-    let lib = {
-        let tx = Mutex::new(tx.clone());
-        library::Library::open(
-            paths.clone(),
-            &config,
-            Arc::new(move |ev| {
-                let _ = tx.lock().unwrap().send(UiMsg::Lib(ev));
-            }),
-        )
-    };
-    log_startup("library ready");
     let outputs=if args.mode==Mode::Mainline {
         match audio::output::Monitor::start() {
             Ok(outputs)=>Some(outputs),
@@ -605,7 +595,6 @@ fn main() {
         }));
     }
     bluetooth.set_volume_limit(config.playback.max_volume);
-    bluetooth.set_enabled(config.bluetooth.enabled);
     let player = player::spawn_outputs(
         Arc::new(library::Tracks(lib.clone())),
         platform.audio_hw(),
@@ -648,6 +637,19 @@ fn main() {
             app.presentation_completed();
             ui_runtime.block_on(app.sync_touchscreen(platform.as_mut()));
             log_startup("first frame");
+            library::Library::start_background_workers(&lib, prefetch_rx, !cfg!(test));
+            if app.config.wifi.enabled {
+                ui_runtime.block_on(app.net.set_enabled_async(true, &app.config.wifi.networks));
+            } else if args.mode == Mode::Mainline {
+                // The kernel powers the Wi-Fi chip when it enumerates its SDIO host at
+                // boot. With Wi-Fi off, the helper's down powers it off again
+                // (39 mW); nothing else would.
+                ui_runtime.block_on(app.net.set_enabled_async(false, &[]));
+            }
+            if app.config.tailscale.enabled {
+                app.tailscale.set_enabled(true);
+            }
+            app.bluetooth.set_enabled(app.config.bluetooth.enabled);
             // Headless runs pin too when Q2ND_LOCK is set, so a scripted run
             // can compare the modes (resident::lock_mode).
             if args.mode == Mode::Mainline || (args.mode == Mode::Headless && std::env::var_os("Q2ND_LOCK").is_some()) {
