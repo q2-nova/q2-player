@@ -285,6 +285,7 @@ impl Layer3 {
     }
 
     /// Reads the main_data portion of a MPEG audio frame from a `BitStream` into `FrameData`.
+    #[inline(never)]
     fn read_main_data(
         &mut self,
         header: &FrameHeader,

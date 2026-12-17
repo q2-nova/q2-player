@@ -52,7 +52,7 @@ fft_twiddle_table!(15, fft_twiddle_table_32768);
 fft_twiddle_table!(16, fft_twiddle_table_65536);
 
 /// Get the twiddle factors for a FFT of size `n`.
-fn fft_twiddle_factors(n: usize) -> &'static [Complex] {
+pub(super) fn fft_twiddle_factors(n: usize) -> &'static [Complex] {
     // FFT sizes <= 32 use unrolled FFT implementations with hard-coded twiddle factors.
     match n {
         64 => fft_twiddle_table_64(),
@@ -214,7 +214,7 @@ impl Fft {
 
     fn transform(x: &mut [Complex], n: usize) {
         // [q2 patch] Dispatch FFT sizes >= 32 to MSA when available.
-        if super::q2msa::transform(x, fft_twiddle_factors) {
+        if super::q2msa::transform(x) {
             return;
         }
         fn to_arr(x: &mut [Complex]) -> Option<&mut [Complex; 32]> {

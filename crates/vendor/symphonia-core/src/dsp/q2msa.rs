@@ -309,36 +309,45 @@ mod kernel {
     }
 
     #[target_feature(enable = "msa")]
-    pub(super) fn transform(x: &mut [Complex], twiddle_fn: fn(usize) -> &'static [Complex]) {
+    pub(super) fn transform(x: &mut [Complex]) {
         let n = x.len();
-        if n == 32 {
-            fft32_msa(x);
-            return;
+        debug_assert!(n >= 32 && n.is_power_of_two());
+        let mut off = 0usize;
+        while off < n {
+            fft32_msa(&mut x[off..off + 32]);
+            off += 32;
         }
-        debug_assert!(n > 32 && n.is_power_of_two());
-        let n_half = n >> 1;
-        let (even, odd) = x.split_at_mut(n_half);
-        transform(even, twiddle_fn);
-        transform(odd, twiddle_fn);
-
-        let twiddle = twiddle_fn(n);
-        debug_assert!(twiddle.len() >= n_half && n_half % 2 == 0);
         let sign_even = load_mask(&SIGN_EVEN);
-        let (mut ep, mut op, mut wp) = (even.as_mut_ptr(), odd.as_mut_ptr(), twiddle.as_ptr());
-        let end = unsafe { ep.add(n_half) };
-        // SAFETY: `even.len() == odd.len() == n_half <= twiddle.len()` and `n_half` is even.
-        unsafe {
-            while ep < end {
-                let e = load_f4(ep);
-                let o = load_f4(op);
-                let w = load_f4(wp);
-                let q = cmul(o, w, sign_even);
-                store_f4(ep, __msa_fadd_w(e, q));
-                store_f4(op, __msa_fsub_w(e, q));
-                ep = ep.add(2);
-                op = op.add(2);
-                wp = wp.add(2);
+        let xp = x.as_mut_ptr();
+        let mut size = 64usize;
+        while size <= n {
+            let half = size >> 1;
+            let twiddle = crate::dsp::fft::fft_twiddle_factors(size);
+            debug_assert!(twiddle.len() >= half && half % 2 == 0);
+            let wp_base = twiddle.as_ptr();
+            let mut base = 0usize;
+            while base < n {
+                // SAFETY: `base + size <= n`, `half = size >> 1` is even, `twiddle.len() >= half`.
+                unsafe {
+                    let mut ep = xp.add(base);
+                    let mut op = ep.add(half);
+                    let mut wp = wp_base;
+                    let end = op;
+                    while ep < end {
+                        let e = load_f4(ep);
+                        let o = load_f4(op);
+                        let w = load_f4(wp);
+                        let q = cmul(o, w, sign_even);
+                        store_f4(ep, __msa_fadd_w(e, q));
+                        store_f4(op, __msa_fsub_w(e, q));
+                        ep = ep.add(2);
+                        op = op.add(2);
+                        wp = wp.add(2);
+                    }
+                }
+                base += size;
             }
+            size <<= 1;
         }
     }
 
@@ -385,7 +394,14 @@ mod kernel {
             }
         }
 
-        fft_run(perm, fft_in, fft_out);
+        if n2 >= 32 {
+            for (&p, dst) in perm.iter().zip(fft_out.iter_mut()) {
+                *dst = fft_in[usize::from(p)];
+            }
+            transform(fft_out);
+        } else {
+            fft_run(perm, fft_in, fft_out);
+        }
 
         // Post-FFT twiddling + 4-quadrant mirror scatter in a single fused pass.
         let (vec0, rest) = out.split_at_mut(n2);
@@ -425,14 +441,14 @@ mod kernel {
 }
 
 #[inline]
-pub(crate) fn transform(x: &mut [Complex], twiddle_fn: fn(usize) -> &'static [Complex]) -> bool {
+pub(crate) fn transform(x: &mut [Complex]) -> bool {
     #[cfg(target_arch = "mips")]
     if x.len() >= 32 && x.len().is_power_of_two() && msa() {
         // SAFETY: the kernel published HWCAP_MIPS_MSA for this process.
-        unsafe { kernel::transform(x, twiddle_fn) };
+        unsafe { kernel::transform(x) };
         return true;
     }
-    let _ = (x, twiddle_fn);
+    let _ = x;
     false
 }
 

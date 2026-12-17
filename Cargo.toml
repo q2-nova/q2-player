@@ -6,7 +6,7 @@ members = ["crates/portal-trace", "crates/portal", "crates/subsonic", "crates/ma
 # (the rustc source of tools/x2000_toolchain.py), which are not part of this workspace.
 exclude = ["build", "crates/vendor/libsqlite3-sys", "crates/vendor/symphonia-bundle-mp3",
     "crates/vendor/symphonia-bundle-flac", "crates/vendor/symphonia-codec-alac", "crates/vendor/zune-jpeg",
-    "crates/vendor/png",
+    "crates/vendor/png", "crates/vendor/image-webp",
     "crates/vendor/symphonia-core", "crates/vendor/symphonia-metadata", "crates/vendor/symphonia-format-isomp4",
     "crates/vendor/symphonia-format-riff"]
 
@@ -202,3 +202,6 @@ zune-jpeg = { path = "crates/vendor/zune-jpeg" }
 # png 0.18.1 with MSA scanline unfiltering behind the runtime capability check
 # (crates/vendor/png/README.q2.md).
 png = { path = "crates/vendor/png" }
+# image-webp 0.2.4 with MSA loop filter, YUV->RGB fancy upsample, and residue add
+# behind the runtime capability check (crates/vendor/image-webp/README.q2.md).
+image-webp = { path = "crates/vendor/image-webp" }

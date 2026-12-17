@@ -72,8 +72,52 @@ mod kernels {
         let n = px.len() & !3;
         if !(1..255).contains(&alpha) { return 0; }
         let p = px.as_mut_ptr();
-        let (s, w, rgb) = (splat_w(color), weights(alpha), splat_w(0x00FF_FFFF));
         let (c128, c8) = rounding();
+        let rgb = splat_w(0x00FF_FFFF);
+        if (color & 0x00FF_FFFF) == 0 {
+            // SAFETY: `alpha` is in `1..=254` and MSA comes from target_feature;
+            // black dim simplifies to `(d * (255 - alpha) + 128 + ((...) >> 8)) >> 8`.
+            let (zero, inv) = unsafe { (__msa_ldi_b::<0>(), __msa_fill_h((255 - alpha) as i32)) };
+            let mut i = 0;
+            // SAFETY: `i + 8 <= n <= px.len()` below.
+            while i + 8 <= n {
+                unsafe {
+                    let d0 = load(p.add(i));
+                    let d1 = load(p.add(i + 4));
+                    let lo0 = __msa_addv_h(__msa_mulv_h(cast(__msa_ilvr_b(zero, cast(d0))), inv), c128);
+                    let hi0 = __msa_addv_h(__msa_mulv_h(cast(__msa_ilvl_b(zero, cast(d0))), inv), c128);
+                    let lo1 = __msa_addv_h(__msa_mulv_h(cast(__msa_ilvr_b(zero, cast(d1))), inv), c128);
+                    let hi1 = __msa_addv_h(__msa_mulv_h(cast(__msa_ilvl_b(zero, cast(d1))), inv), c128);
+                    let r0: v16u8 = cast(__msa_pckod_b(
+                        cast(__msa_addv_h(hi0, __msa_srl_h(hi0, c8))),
+                        cast(__msa_addv_h(lo0, __msa_srl_h(lo0, c8))),
+                    ));
+                    let r1: v16u8 = cast(__msa_pckod_b(
+                        cast(__msa_addv_h(hi1, __msa_srl_h(hi1, c8))),
+                        cast(__msa_addv_h(lo1, __msa_srl_h(lo1, c8))),
+                    ));
+                    store(__msa_and_v(r0, rgb), p.add(i));
+                    store(__msa_and_v(r1, rgb), p.add(i + 4));
+                }
+                i += 8;
+            }
+            while i < n {
+                // SAFETY: `i + 4 <= n <= px.len()`.
+                unsafe {
+                    let d = load(p.add(i));
+                    let lo = __msa_addv_h(__msa_mulv_h(cast(__msa_ilvr_b(zero, cast(d))), inv), c128);
+                    let hi = __msa_addv_h(__msa_mulv_h(cast(__msa_ilvl_b(zero, cast(d))), inv), c128);
+                    let r: v16u8 = cast(__msa_pckod_b(
+                        cast(__msa_addv_h(hi, __msa_srl_h(hi, c8))),
+                        cast(__msa_addv_h(lo, __msa_srl_h(lo, c8))),
+                    ));
+                    store(__msa_and_v(r, rgb), p.add(i));
+                }
+                i += 4;
+            }
+            return n;
+        }
+        let (s, w) = (splat_w(color), weights(alpha));
         let mut i = 0;
         while i < n {
             // SAFETY: `i + 4 <= n <= px.len()`, so the group is inside `px`.
@@ -179,16 +223,30 @@ mod kernels {
         let p = px.as_mut_ptr();
         // SAFETY: each group is at `i` with `i + 4 <= n <= px.len()`, inside
         // `px`. MSA comes from this function's target feature; the casts are
-        // between 16-byte vector types.
+        // between 16-byte vector types. Masking `green` (`0xFF00`) clears bit 31
+        // before arithmetic `srai.w<8>`, yielding `[0x0000_00GG]` directly.
         unsafe {
             let (mg, mb) = (__msa_fill_w(mg as i32), __msa_fill_w(mb as i32));
-            let (c8, c16, c24) = (__msa_fill_w(8), __msa_fill_w(16), __msa_fill_w(24));
+            let (c16, c24) = (__msa_fill_w(16), __msa_fill_w(24));
             let (blue, green, red) = (splat_w(0xFF), splat_w(0xFF00), splat_w(0xFF_0000));
             let mut i = 0;
+            while i + 8 <= n {
+                let v0 = load(p.add(i));
+                let v1 = load(p.add(i + 4));
+                let g0 = __msa_srai_w::<8>(cast(__msa_and_v(v0, green)));
+                let g1 = __msa_srai_w::<8>(cast(__msa_and_v(v1, green)));
+                let g0 = __msa_and_v(cast(__msa_srl_w(__msa_mulv_w(g0, mg), c16)), green);
+                let g1 = __msa_and_v(cast(__msa_srl_w(__msa_mulv_w(g1, mg), c16)), green);
+                let b0: v16u8 = cast(__msa_srl_w(__msa_mulv_w(cast(__msa_and_v(v0, blue)), mb), c24));
+                let b1: v16u8 = cast(__msa_srl_w(__msa_mulv_w(cast(__msa_and_v(v1, blue)), mb), c24));
+                store(__msa_or_v(__msa_or_v(__msa_and_v(v0, red), g0), b0), p.add(i));
+                store(__msa_or_v(__msa_or_v(__msa_and_v(v1, red), g1), b1), p.add(i + 4));
+                i += 8;
+            }
             while i < n {
                 let v = load(p.add(i));
-                let g = __msa_and_v(cast(__msa_srl_w(cast(v), c8)), blue);
-                let g = __msa_and_v(cast(__msa_srl_w(__msa_mulv_w(cast(g), mg), c16)), green);
+                let g = __msa_srai_w::<8>(cast(__msa_and_v(v, green)));
+                let g = __msa_and_v(cast(__msa_srl_w(__msa_mulv_w(g, mg), c16)), green);
                 let b: v16u8 = cast(__msa_srl_w(__msa_mulv_w(cast(__msa_and_v(v, blue)), mb), c24));
                 store(__msa_or_v(__msa_or_v(__msa_and_v(v, red), g), b), p.add(i));
                 i += 4;

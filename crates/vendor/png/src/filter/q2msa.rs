@@ -80,6 +80,67 @@ mod kernel {
     static CTRL_SHIFT8: Ctrl = Ctrl([16, 16, 16, 16, 16, 16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7]);
     static RGB_TO_RGB0: Ctrl = Ctrl([0, 1, 2, 16, 3, 4, 5, 16, 6, 7, 8, 16, 9, 10, 11, 16]);
     static RGB0_TO_RGB: Ctrl = Ctrl([0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 15, 15, 15, 15]);
+    static RGB_SPLIT1: Ctrl = Ctrl([12, 13, 14, 0, 15, 16, 17, 0, 18, 19, 20, 0, 21, 22, 23, 0]);
+    static RGB_SPLIT2: Ctrl = Ctrl([8, 9, 10, 0, 11, 12, 13, 0, 14, 15, 16, 0, 17, 18, 19, 0]);
+    static RGB_SPLIT3: Ctrl = Ctrl([4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 0, 13, 14, 15, 0]);
+    static RGB_PACK0: Ctrl = Ctrl([0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20]);
+    static RGB_PACK1: Ctrl = Ctrl([5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 21, 22, 24, 25]);
+    static RGB_PACK2: Ctrl = Ctrl([10, 12, 13, 14, 16, 17, 18, 20, 21, 22, 24, 25, 26, 28, 29, 30]);
+
+    struct Rgb48Ctrls {
+        s0: v16i8,
+        s1: v16i8,
+        s2: v16i8,
+        s3: v16i8,
+        p0: v16i8,
+        p1: v16i8,
+        p2: v16i8,
+    }
+
+    #[target_feature(enable = "msa")]
+    #[inline]
+    unsafe fn load_rgb48_ctrls() -> Rgb48Ctrls {
+        // SAFETY: All static Ctrl tables are valid 16-byte arrays.
+        unsafe {
+            Rgb48Ctrls {
+                s0: __msa_ld_b::<0>(RGB_TO_RGB0.0.as_ptr() as *mut u8),
+                s1: __msa_ld_b::<0>(RGB_SPLIT1.0.as_ptr() as *mut u8),
+                s2: __msa_ld_b::<0>(RGB_SPLIT2.0.as_ptr() as *mut u8),
+                s3: __msa_ld_b::<0>(RGB_SPLIT3.0.as_ptr() as *mut u8),
+                p0: __msa_ld_b::<0>(RGB_PACK0.0.as_ptr() as *mut u8),
+                p1: __msa_ld_b::<0>(RGB_PACK1.0.as_ptr() as *mut u8),
+                p2: __msa_ld_b::<0>(RGB_PACK2.0.as_ptr() as *mut u8),
+            }
+        }
+    }
+
+    #[target_feature(enable = "msa")]
+    #[inline]
+    unsafe fn load_expand_rgb48(ptr: *const u8, zero: v16i8, k: &Rgb48Ctrls) -> [v16i8; 4] {
+        // SAFETY: Caller guarantees `ptr` is readable for 48 bytes.
+        unsafe {
+            let r0 = __msa_ld_b::<0>(ptr as *mut u8);
+            let r1 = __msa_ld_b::<16>(ptr as *mut u8);
+            let r2 = __msa_ld_b::<32>(ptr as *mut u8);
+            [
+                __msa_vshf_b(k.s0, zero, r0),
+                __msa_vshf_b(k.s1, r1, r0),
+                __msa_vshf_b(k.s2, r2, r1),
+                __msa_vshf_b(k.s3, r2, r2),
+            ]
+        }
+    }
+
+    #[target_feature(enable = "msa")]
+    #[inline]
+    unsafe fn store_pack_rgb48(ptr: *mut u8, g: [v16i8; 4], k: &Rgb48Ctrls) {
+        // SAFETY: Caller guarantees `ptr` is writable for 48 bytes.
+        unsafe {
+            __msa_st_b::<0>(__msa_vshf_b(k.p0, g[1], g[0]), ptr);
+            __msa_st_b::<16>(__msa_vshf_b(k.p1, g[2], g[1]), ptr);
+            __msa_st_b::<32>(__msa_vshf_b(k.p2, g[3], g[2]), ptr);
+        }
+    }
 
     /// `Up`: `current[i] = current[i].wrapping_add(previous[i])`, 16 bytes/iter.
     #[target_feature(enable = "msa")]
@@ -162,7 +223,21 @@ mod kernel {
             let shf8 = __msa_ld_b::<0>(CTRL_SHIFT8.0.as_ptr() as *mut u8);
             let expand = __msa_ld_b::<0>(RGB_TO_RGB0.0.as_ptr() as *mut u8);
             let compact = __msa_ld_b::<0>(RGB0_TO_RGB.0.as_ptr() as *mut u8);
+            let k = load_rgb48_ctrls();
             let mut prev_v = zero;
+            while i + 48 <= raw_len {
+                let g = load_expand_rgb48(c.add(i), zero, &k);
+                let mut out = [zero; 4];
+                for m in 0..4 {
+                    let mut v = __msa_addv_b(g[m], __msa_vshf_b(shf4, zero, g[m]));
+                    v = __msa_addv_b(v, __msa_vshf_b(shf8, zero, v));
+                    v = __msa_addv_b(v, prev_v);
+                    prev_v = cast(__msa_splati_w::<3>(cast(v)));
+                    out[m] = v;
+                }
+                store_pack_rgb48(c.add(i), out, &k);
+                i += 48;
+            }
             while i + 16 <= raw_len {
                 let raw = __msa_ld_b::<0>(c.add(i));
                 let mut v = __msa_vshf_b(expand, zero, raw);
@@ -266,7 +341,20 @@ mod kernel {
             let zero = __msa_ldi_b::<0>();
             let expand = __msa_ld_b::<0>(RGB_TO_RGB0.0.as_ptr() as *mut u8);
             let compact = __msa_ld_b::<0>(RGB0_TO_RGB.0.as_ptr() as *mut u8);
+            let k = load_rgb48_ctrls();
             let mut a: v16u8 = cast(zero);
+            while i + 48 <= min_len {
+                let cg = load_expand_rgb48(c.add(i), zero, &k);
+                let pg = load_expand_rgb48(p.add(i), zero, &k);
+                let mut out = [zero; 4];
+                for m in 0..4 {
+                    let (v, next_a) = avg4(a, cast(cg[m]), cast(pg[m]));
+                    out[m] = cast(v);
+                    a = next_a;
+                }
+                store_pack_rgb48(c.add(i), out, &k);
+                i += 48;
+            }
             while i + 16 <= min_len {
                 let cur_raw = __msa_ld_b::<0>(c.add(i));
                 let prev_raw = __msa_ld_b::<0>(p.add(i) as *mut u8);
@@ -423,8 +511,22 @@ mod kernel {
             let mask_ff: v16u8 = cast(__msa_ldi_h::<0xff>());
             let expand = __msa_ld_b::<0>(RGB_TO_RGB0.0.as_ptr() as *mut u8);
             let compact = __msa_ld_b::<0>(RGB0_TO_RGB.0.as_ptr() as *mut u8);
+            let k = load_rgb48_ctrls();
             let mut a: v8i16 = cast(zero);
             let mut prev_c: v8i16 = cast(zero);
+            while i + 48 <= min_len {
+                let cg = load_expand_rgb48(c.add(i), zero, &k);
+                let pg = load_expand_rgb48(p.add(i), zero, &k);
+                let mut out = [zero; 4];
+                for m in 0..4 {
+                    let (packed0, next_a, next_c) = paeth4(a, prev_c, cg[m], pg[m], zero, mask_ff);
+                    out[m] = packed0;
+                    a = next_a;
+                    prev_c = next_c;
+                }
+                store_pack_rgb48(c.add(i), out, &k);
+                i += 48;
+            }
             while i + 16 <= min_len {
                 let cur_raw = __msa_ld_b::<0>(c.add(i));
                 let prev_raw = __msa_ld_b::<0>(p.add(i) as *mut u8);
@@ -561,7 +663,7 @@ pub(crate) fn check(seed: u64, rounds: usize) -> Result<usize, String> {
         state
     };
     let edges = [0u8, 1, 127, 128, 254, 255];
-    let lengths = [0usize, 1, 2, 3, 4, 5, 7, 11, 12, 15, 16, 17, 19, 31, 32, 33, 64, 100, 360];
+    let lengths = [0usize, 1, 2, 3, 4, 5, 7, 11, 12, 15, 16, 17, 19, 31, 32, 33, 47, 48, 49, 51, 64, 95, 96, 97, 100, 360];
     let mut compared = 0usize;
 
     let prev_msa = msa();

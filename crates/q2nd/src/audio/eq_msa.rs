@@ -10,6 +10,7 @@ pub(super) struct Filter {
 pub(super) const MAX_FILTERS: usize = 30;
 unsafe extern "C" {
     fn q2_eq_stereo(filters: *mut Filter, count: usize, pcm: *mut f32, frames: usize, gain: f64);
+    fn q2_eq_mono(filters: *mut Filter, count: usize, pcm: *mut f32, frames: usize, gain: f64);
 }
 pub(super) fn available() -> bool {
     #[cfg(q2_eq_msa)]
@@ -39,4 +40,11 @@ pub(super) fn process(filters: &mut [Filter], pcm: &mut [f32], gain: f64) {
     // bounded filter count, frames excludes any incomplete trailing sample.
     // C retains no pointers and performs no allocation or external calls.
     unsafe { q2_eq_stereo(filters.as_mut_ptr(), filters.len(), pcm.as_mut_ptr(), pcm.len()/2, gain); }
+}
+pub(super) fn process_mono(filters: &mut [Filter], pcm: &mut [f32], gain: f64) {
+    assert!(filters.len() <= MAX_FILTERS);
+    assert!(available());
+    // SAFETY: repr(C) matches stereo.c (`s[0]` holds mono state); exclusively
+    // borrowed complete arrays, bounded filter count, no pointers retained.
+    unsafe { q2_eq_mono(filters.as_mut_ptr(), filters.len(), pcm.as_mut_ptr(), pcm.len(), gain); }
 }

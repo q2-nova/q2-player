@@ -273,11 +273,17 @@ fn rice_one(bs: &mut Bits<'_>, k: u32) -> Option<i32> {
     Some(unfold((q << k) | r))
 }
 
-/// The big-endian word at byte `4 * j`.
+/// The big-endian word at byte `4 * j` without bounds checking.
+///
+/// # Safety
+/// `4 * j + 4 <= buf.len()` must hold.
+#[allow(unsafe_code)]
 #[inline(always)]
-fn word(buf: &[u8], j: usize) -> Option<u32> {
-    let b = buf.get(4 * j..4 * j + 4)?;
-    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+unsafe fn word_unchecked(buf: &[u8], j: usize) -> u32 {
+    debug_assert!(4 * j + 4 <= buf.len());
+    // SAFETY: Caller guarantees `4 * j + 4 <= buf.len()`.
+    let b = unsafe { core::ptr::read_unaligned(buf.as_ptr().add(4 * j) as *const [u8; 4]) };
+    u32::from_be_bytes(b)
 }
 
 /// Rice codes with parameter `k <= RICE_WINDOW_MAX`.
@@ -291,20 +297,22 @@ fn word(buf: &[u8], j: usize) -> Option<u32> {
 /// one branch per code tests that the quotient's one bit and the remainder
 /// are inside the window (`q + 1 + k <= 32`), which fails only for
 /// quotients above `31 - k`.
+#[allow(unsafe_code)]
 #[inline(always)]
 fn rice_window(bs: &mut Bits<'_>, k: u32, out: &mut [i32]) -> Option<()> {
     let buf = bs.buf;
     let n = out.len();
+    let safe_j = (buf.len() / 4).saturating_sub(2);
     let mut done = 0;
     while done < n {
         let mut j = bs.pos >> 5;
         let mut offset = (bs.pos & 31) as u32;
-        if let (Some(mut w0), Some(mut w1)) = (word(buf, j), word(buf, j + 1)) {
+        if j < safe_j {
+            // SAFETY: `j < safe_j` guarantees `4 * (j + 2) + 4 <= buf.len()`.
+            let (mut w0, mut w1) = unsafe { (word_unchecked(buf, j), word_unchecked(buf, j + 1)) };
             for sample in out[done..].iter_mut() {
-                let next = match word(buf, j + 2) {
-                    Some(next) => next,
-                    None => break,
-                };
+                // SAFETY: `j < safe_j` held on entry and after every increment below.
+                let next = unsafe { word_unchecked(buf, j + 2) };
                 let w = (w0 << offset) | ((w1 >> 1) >> (31 - offset));
                 if w >> k == 0 {
                     break;
@@ -320,6 +328,9 @@ fn rice_window(bs: &mut Bits<'_>, k: u32, out: &mut [i32]) -> Option<()> {
                 j += usize::from(crossed);
                 w0 = if crossed { w1 } else { w0 };
                 w1 = if crossed { next } else { w1 };
+                if j >= safe_j {
+                    break;
+                }
             }
             bs.pos = 32 * j + offset as usize;
         }

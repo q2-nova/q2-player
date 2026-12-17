@@ -293,6 +293,8 @@ pub struct PacketParser {
     fsma: MovingAverage<4>,
     /// Packet builder.
     builder: PacketBuilder,
+    /// Reusable read buffer to avoid allocating/zeroing 32 KiB per frame.
+    scratch: Vec<u8>,
 }
 
 impl PacketParser {
@@ -306,7 +308,7 @@ impl PacketParser {
     /// it. If a fragment cannot be read, then the reader has lost synchronization and must be
     /// resynchronized.
     fn try_read_fragment<B>(
-        &self,
+        &mut self,
         reader: &mut B,
         avg_frame_size: usize,
     ) -> Result<Option<Fragment>>
@@ -320,13 +322,15 @@ impl PacketParser {
         // read to synchronize to the next frame header.
         let init_read_size = avg_frame_size.clamp(1024, 32768) + FLAC_MAX_FRAME_HEADER_SIZE;
 
-        // Buffer in which the fragment will be read.
-        let mut buf: Vec<u8> = vec![0; init_read_size];
+        // Ensure reusable scratch holds at least `init_read_size` bytes.
+        if self.scratch.len() < init_read_size {
+            self.scratch.resize(init_read_size, 0);
+        }
 
         // Do the initial read.
         //
         // Note: This will always read atleast a single byte, or return an error (i.e., EOF).
-        let mut end = reader.read_buf(&mut buf)?;
+        let mut end = reader.read_buf(&mut self.scratch[..init_read_size])?;
 
         // Invariant: The packet parser was synchronized before starting to read_fragment.
         //
@@ -342,10 +346,10 @@ impl PacketParser {
         // Read until the next frame header is found, or an IO error such as EOF.
         let size = 'found: loop {
             // Find the next frame header. Start by searching for the sync preamble.
-            while let Some((offset, sync)) = scan_for_sync_preamble(&buf[pos..end]) {
+            while let Some((offset, sync)) = scan_for_sync_preamble(&self.scratch[pos..end]) {
                 let size = pos + offset;
 
-                let frame = &buf[size..];
+                let frame = &self.scratch[size..];
 
                 // If the frame buffer passes a quick sanity check, then attempt to parse the
                 // frame header in its entirety.
@@ -381,8 +385,8 @@ impl PacketParser {
             // the buffer if necessary.
             let next_read_end = end + 1024;
 
-            if next_read_end > buf.len() {
-                buf.resize(next_read_end, 0);
+            if next_read_end > self.scratch.len() {
+                self.scratch.resize(next_read_end, 0);
             }
 
             // After reading a new chunk of data, reconsider up-to 16 bytes (the maximum FLAC frame
@@ -391,24 +395,13 @@ impl PacketParser {
             pos = end.saturating_sub(FLAC_MAX_FRAME_HEADER_SIZE);
 
             // Read the new chunk.
-            end += match reader.read_buf(&mut buf[end..next_read_end]) {
+            end += match reader.read_buf(&mut self.scratch[end..next_read_end]) {
                 Ok(read) => read,
                 Err(_) => break 'found end,
             }
         };
 
-        // trace!(
-        //     "read fragment: len={: >5}, avg_frame_size={: >5}, init_read_size={: >5}, discard={: >5}",
-        //     size,
-        //     avg_frame_size,
-        //     init_read_size,
-        //     end - size
-        // );
-
-        // Truncate the buffer at the start of the new frame header.
-        buf.truncate(size);
-
-        Ok(Some(Fragment::new(buf.into_boxed_slice())))
+        Ok(Some(Fragment::new(Box::from(&self.scratch[..size]))))
     }
 
     /// Reads a fragment using the reader and performs resynchronization when necessary.

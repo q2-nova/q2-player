@@ -184,6 +184,7 @@ use crate::q2simd::{Aligned16, Lanes, S4};
 
 /// Sub-band synthesis transforms 32 sub-band blocks containing 18 time-domain samples each into
 /// 18 blocks of 32 PCM audio samples.
+#[inline(never)]
 pub fn synthesis(state: &mut SynthesisState, n_frames: usize, in_samples: &[f32], out: &mut [f32]) {
     #[cfg(target_arch = "mips")]
     if q2simd::msa() {

@@ -267,6 +267,27 @@ impl Chain {
             frame[0] = out[0] as f32; frame[1] = out[1] as f32;
         }
     }
+    fn mono_block(&mut self, pcm: &mut [f32]) {
+        #[cfg(any(q2_eq_msa, test))]
+        if self.filters.len() >= 4 && pcm.len() >= 8 && super::eq_msa::available() {
+            use super::eq_msa::{Filter, MAX_FILTERS};
+            assert!(self.filters.len() <= MAX_FILTERS);
+            let mut packed = [Filter::default(); MAX_FILTERS];
+            let packed = &mut packed[..self.filters.len()];
+            for (out, filter) in packed.iter_mut().zip(&self.filters) {
+                let [mono] = filter.state.as_slice() else { unreachable!("mono history") };
+                *out = Filter { b: filter.b, a: filter.a, state: [*mono, [0.0; 2]] };
+            }
+            super::eq_msa::process_mono(packed, pcm, self.gain);
+            for (filter, out) in self.filters.iter_mut().zip(packed) {
+                filter.state[0] = out.state[0];
+            }
+            return;
+        }
+        for sample in pcm.iter_mut() {
+            *sample = self.sample(*sample as f64, 0) as f32;
+        }
+    }
     fn bypass(&self) -> bool { self.filters.is_empty() && self.gain == 1.0 }
 }
 
@@ -335,6 +356,8 @@ impl Equalizer {
         // fade division or previous-chain branch for each frame/sample.
         if channels == 2 {
             self.current.stereo_block(steady);
+        } else if channels == 1 {
+            self.current.mono_block(steady);
         } else {
             for frame in steady.chunks_exact_mut(channels) {
                 for (ch, x) in frame.iter_mut().enumerate() {
@@ -811,5 +834,69 @@ mod tests {
         split.set(Settings {headphone_enabled:true,headphone:Some(invalid),..Default::default()});
         split.reset();split.prepare(48000,2);
         assert!(split.bypass());
+    }
+
+    #[test]
+    fn stereo_and_mono_blocks_match_scalar_bit_for_bit() {
+        let mut s = Settings::default();
+        s.headphone_enabled = true;
+        s.headphone = Some(fixture());
+        s.graphic_enabled = true;
+        for b in 0..10 { s.bands[b] = ((b as i8 % 5) - 2) * 3; }
+
+        for max_filters in [1usize, 2, 3, 4, 5, 6, 7, 10, 20] {
+            let mut full = Chain::new(&s, 48000, 1);
+            full.filters.truncate(max_filters);
+            for frames in [0usize, 1, 2, 3, 4, 5, 63, 64, 65, 130] {
+                let mut input = vec![0.0f32; frames];
+                for (i, slot) in input.iter_mut().enumerate() {
+                    *slot = if i < frames / 2 { ((i as f32) * 0.27).sin() * 0.5 } else { 0.0 };
+                }
+                let mut scalar_chain = full.clone();
+                let mut scalar_pcm = input.clone();
+                for x in &mut scalar_pcm {
+                    *x = scalar_chain.sample(*x as f64, 0) as f32;
+                }
+                let mut vec_chain = full.clone();
+                vec_chain.mono_block(&mut input);
+                for (i, (&sv, &vv)) in scalar_pcm.iter().zip(&input).enumerate() {
+                    assert_eq!(sv.to_bits(), vv.to_bits(), "mono max_filters={max_filters} frames={frames} i={i}");
+                }
+                for (k, (sf, vf)) in scalar_chain.filters.iter().zip(&vec_chain.filters).enumerate() {
+                    assert_eq!(sf.state[0].map(f64::to_bits), vf.state[0].map(f64::to_bits),
+                        "mono state max_filters={max_filters} frames={frames} k={k}");
+                }
+            }
+        }
+
+        for max_filters in [1usize, 2, 3, 4, 5, 6, 7, 10, 20] {
+            let mut full = Chain::new(&s, 48000, 2);
+            full.filters.truncate(max_filters);
+            for frames in [0usize, 1, 2, 3, 63, 64, 65, 130] {
+                let mut input = vec![0.0f32; frames * 2];
+                for i in 0..frames {
+                    input[i * 2] = if i < frames / 2 { ((i as f32) * 0.19).sin() * 0.4 } else { 0.0 };
+                    input[i * 2 + 1] = if i < frames / 2 { ((i as f32) * 0.31).cos() * 0.4 } else { 0.0 };
+                }
+                let mut scalar_chain = full.clone();
+                let mut scalar_pcm = input.clone();
+                for frame in scalar_pcm.chunks_exact_mut(2) {
+                    let out = scalar_chain.stereo([frame[0] as f64, frame[1] as f64]);
+                    frame[0] = out[0] as f32;
+                    frame[1] = out[1] as f32;
+                }
+                let mut vec_chain = full.clone();
+                vec_chain.stereo_block(&mut input);
+                for (i, (&sv, &vv)) in scalar_pcm.iter().zip(&input).enumerate() {
+                    assert_eq!(sv.to_bits(), vv.to_bits(), "stereo max_filters={max_filters} frames={frames} i={i}");
+                }
+                for (k, (sf, vf)) in scalar_chain.filters.iter().zip(&vec_chain.filters).enumerate() {
+                    assert_eq!(sf.state[0].map(f64::to_bits), vf.state[0].map(f64::to_bits),
+                        "stereo L state max_filters={max_filters} frames={frames} k={k}");
+                    assert_eq!(sf.state[1].map(f64::to_bits), vf.state[1].map(f64::to_bits),
+                        "stereo R state max_filters={max_filters} frames={frames} k={k}");
+                }
+            }
+        }
     }
 }

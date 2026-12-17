@@ -341,6 +341,7 @@ lazy_static! {
 }
 
 /// Performs hybrid synthesis (IMDCT and windowing) and the frequency inversion.
+#[inline(never)]
 pub(super) fn hybrid_synthesis(
     channel: &GranuleChannel,
     overlap: &mut Overlap,

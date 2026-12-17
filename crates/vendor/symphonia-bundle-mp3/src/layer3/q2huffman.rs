@@ -125,10 +125,11 @@ fn pow43_bits() -> &'static [u32; 8207] {
 /// The main data from a bit position on, read most-significant bit first.
 struct Bits<'a> {
     buf: &'a [u8],
-    /// Position of the next bit.
-    pos: usize,
-    /// Number of bits in `buf`.
-    end: usize,
+    j: usize,
+    offset: u32,
+    w0: u32,
+    w1: u32,
+    left: usize,
 }
 
 fn overrun<T>() -> Result<T> {
@@ -137,43 +138,73 @@ fn overrun<T>() -> Result<T> {
     Err(Error::IoError(std::io::Error::new(std::io::ErrorKind::Other, "unexpected end of bitstream")))
 }
 
-impl Bits<'_> {
-    /// The next 32 bits from the byte holding `pos`, shifted so the bit at
-    /// `pos` is bit 31: at least 25 valid bits, zeros past the end.
-    #[inline(always)]
-    fn window(&self) -> u32 {
-        let byte = self.pos >> 3;
-        let word = match self.buf.get(byte..byte + 4) {
-            Some(four) => u32::from_be_bytes([four[0], four[1], four[2], four[3]]),
-            None => self.window_at_end(byte),
-        };
-        word << (self.pos & 7)
+#[inline(always)]
+fn word_or_zero(buf: &[u8], j: usize) -> u32 {
+    let byte = j.saturating_mul(4);
+    match buf.get(byte..byte + 4) {
+        Some(four) => u32::from_be_bytes([four[0], four[1], four[2], four[3]]),
+        None => word_at_end(buf, byte),
+    }
+}
+
+#[cold]
+fn word_at_end(buf: &[u8], byte: usize) -> u32 {
+    let mut four = [0u8; 4];
+    if byte < buf.len() {
+        let rest = &buf[byte..];
+        four[..rest.len()].copy_from_slice(rest);
+    }
+    u32::from_be_bytes(four)
+}
+
+impl<'a> Bits<'a> {
+    fn new(buf: &'a [u8], start: usize) -> Self {
+        let end = 8 * buf.len();
+        let pos = min(start, end);
+        let j = pos >> 5;
+        let offset = (pos & 31) as u32;
+        Self {
+            buf,
+            j,
+            offset,
+            w0: word_or_zero(buf, j),
+            w1: word_or_zero(buf, j + 1),
+            left: end - pos,
+        }
     }
 
-    #[cold]
-    fn window_at_end(&self, byte: usize) -> u32 {
-        let mut four = [0u8; 4];
-        if byte < self.buf.len() {
-            let rest = &self.buf[byte..];
-            four[..rest.len()].copy_from_slice(rest);
+    /// The next 32 bits from the current position, bit 0 at MSB, zero-padded past EOF.
+    #[inline(always)]
+    fn window(&self) -> u32 {
+        (self.w0 << self.offset) | ((self.w1 >> 1) >> (31 - self.offset))
+    }
+
+    #[inline(always)]
+    fn advance(&mut self, n: u32) {
+        self.left -= n as usize;
+        self.offset += n;
+        if self.offset >= 32 {
+            self.offset -= 32;
+            self.j += 1;
+            self.w0 = self.w1;
+            self.w1 = word_or_zero(self.buf, self.j + 1);
         }
-        u32::from_be_bytes(four)
     }
 
     #[inline(always)]
     fn left(&self) -> usize {
-        self.end - self.pos
+        self.left
     }
 
     /// Reads `n` bits, 0 to 25.
     #[inline(always)]
     fn take(&mut self, n: u32) -> Result<u32> {
-        if n as usize > self.left() {
+        if n as usize > self.left {
             return overrun();
         }
         // Two shifts, so n = 0 gives 0.
         let bits = (self.window() >> 1) >> (31 - n);
-        self.pos += n as usize;
+        self.advance(n);
         Ok(bits)
     }
 
@@ -191,10 +222,10 @@ impl Bits<'_> {
             entry = book.table[(entry & 0xffff) as usize + (window >> (32 - width)) as usize];
         }
         len += entry >> 16;
-        if len as usize > self.left() {
+        if len as usize > self.left {
             return overrun();
         }
-        self.pos += len as usize;
+        self.advance(len);
         Ok((entry & 0xffff, len))
     }
 }
@@ -222,8 +253,7 @@ pub(super) fn read_huffman_samples(
     }
 
     let pow43: &[u32; 8207] = pow43_bits();
-    let end = 8 * main_data.len();
-    let mut bs = Bits { buf: main_data, pos: min(start, end), end };
+    let mut bs = Bits::new(main_data, start);
 
     let mut bits_read = 0;
     let mut i = 0;
