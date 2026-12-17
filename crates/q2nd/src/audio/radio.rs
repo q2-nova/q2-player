@@ -336,6 +336,7 @@ fn safe_error(error: &io::Error) -> String {
     if ["Radio connection failed (", "Radio server returned HTTP ", "HLS radio "]
         .iter().any(|prefix| message.starts_with(prefix))
         || ["Invalid radio proxy", "Radio requires an HTTP or HTTPS stream",
+            "Radio HTTPS needs a synchronized clock",
             "Could not read radio playlist", "Radio playlist is too large",
             "Radio playlist nesting is too deep", "Empty radio playlist",
             "Invalid radio URL", "Invalid playlist URL", "Unsupported playlist URL scheme",

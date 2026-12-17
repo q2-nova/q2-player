@@ -426,7 +426,7 @@ fn check_clock_path(path: std::ffi::OsString) -> Result<()> {
     Ok(())
 }
 
-fn clock_status_ready(status: &str) -> bool {
+pub(crate) fn clock_status_ready(status: &str) -> bool {
     matches!(status, "provisioned" | "trusted-rtc" | "network-ntp" | "network-ntp-rtc")
 }
 

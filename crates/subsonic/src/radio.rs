@@ -59,6 +59,36 @@ pub fn open(url: &str, proxy: Option<&str>) -> io::Result<Stream> {
     })
 }
 
+async fn wait_for_https_clock_path(
+    url: &str,
+    path: Option<std::ffi::OsString>,
+    max_wait: Duration,
+) -> bool {
+    if !url.starts_with("https://") {
+        return true;
+    }
+    let Some(path) = path else {
+        return true;
+    };
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        let p = path.clone();
+        let ready = tokio::task::spawn_blocking(move || {
+            let status = std::fs::read_to_string(p).unwrap_or_default();
+            crate::client::clock_status_ready(status.trim())
+        })
+        .await
+        .unwrap_or(true);
+        if ready {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 pub async fn open_async(url: &str, proxy: Option<&str>) -> io::Result<AsyncStream> {
     let mut b = crate::http::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
@@ -72,6 +102,12 @@ pub async fn open_async(url: &str, proxy: Option<&str>) -> io::Result<AsyncStrea
         if !http(&url) {
             return Err(fail("Radio requires an HTTP or HTTPS stream"));
         }
+        let clock_ready = wait_for_https_clock_path(
+            &url,
+            std::env::var_os("Q2ND_CLOCK_STATUS"),
+            Duration::from_secs(5),
+        )
+        .await;
         let response = agent
             .get(&url)
             .set("Icy-MetaData", "1")
@@ -82,7 +118,11 @@ pub async fn open_async(url: &str, proxy: Option<&str>) -> io::Result<AsyncStrea
                     fail(&format!("Radio server returned HTTP {code}"))
                 }
                 crate::http::Error::Transport(error) => {
-                    fail(&format!("Radio connection failed ({:?})", error.kind()))
+                    if !clock_ready && url.starts_with("https://") {
+                        fail("Radio HTTPS needs a synchronized clock")
+                    } else {
+                        fail(&format!("Radio connection failed ({:?})", error.kind()))
+                    }
                 }
             })?;
         let mime = response
@@ -402,6 +442,34 @@ mod tests {
         let mut out = [0; 9];
         r.read_exact(&mut out).unwrap();
         assert_eq!(&out, b"abcdefghi");
+    }
+
+    #[test]
+    fn https_clock_wait_observes_sync_transition_and_skips_plain_http() {
+        let status = std::env::temp_dir().join(format!("q2-radio-clock-test-{}", std::process::id()));
+        std::fs::write(&status, "build-floor-unsynchronized\n").unwrap();
+        let http_ok = crate::http::block_on({
+            let s = status.clone().into_os_string();
+            async move { wait_for_https_clock_path("http://radio.example/live", Some(s), Duration::from_millis(500)).await }
+        }).unwrap();
+        assert!(http_ok);
+        let timed_out = crate::http::block_on({
+            let s = status.clone().into_os_string();
+            async move { wait_for_https_clock_path("https://radio.example/live", Some(s), Duration::from_millis(50)).await }
+        }).unwrap();
+        assert!(!timed_out);
+        let writer_path = status.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            std::fs::write(writer_path, "network-ntp\n").unwrap();
+        });
+        let synced = crate::http::block_on({
+            let s = status.clone().into_os_string();
+            async move { wait_for_https_clock_path("https://radio.example/live", Some(s), Duration::from_secs(2)).await }
+        }).unwrap();
+        writer.join().unwrap();
+        let _ = std::fs::remove_file(&status);
+        assert!(synced);
     }
 }
 

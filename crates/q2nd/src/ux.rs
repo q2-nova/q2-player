@@ -134,8 +134,8 @@ impl Code {
         else if has(&["database", "sqlite", "index"]) && has(&["unable", "failed", "error", "unavailable"]) { Self::Database }
         else if has(&["decode", "unsupported", "symphonia", "malformed", "unknown format"]) { Self::Decode }
         else if has(&["pcm", "alsa", "audio output", "dac"]) { Self::Output }
-        else if has(&["empty response", "incomplete stream", "stream:", "connection reset", "broken pipe", "unexpected eof"]) { Self::StreamInterrupted }
-        else if has(&["dns", "resolve", "no route", "network is unreachable", "connection refused", "network"]) { Self::NetworkUnreachable }
+        else if has(&["empty response", "incomplete stream", "stream:", "connection reset", "broken pipe", "unexpected eof", "radio stream disconnected"]) { Self::StreamInterrupted }
+        else if has(&["dns", "resolve", "no route", "network is unreachable", "connection refused", "network", "radio connection failed", "synchronized clock"]) { Self::NetworkUnreachable }
         else if has(&["navidrome", "subsonic", "server unreachable", "offline:"]) { Self::NavidromeUnreachable }
         else if has(&["http ", "status ", "server error", "server returned", "server said", "5xx", "invalid response", "json"]) { Self::ServerError }
         else if has(&["error", "failed", "invalid", "unable", "cannot", "can't", "couldn't", "unavailable", "missing", "stopped", "os error", "panicked"]) { Self::Unknown }
@@ -769,6 +769,9 @@ mod tests {
             ("stream pipe interrupted (os error 92)", Code::Unknown),
             ("unrelated socket reset (os error 54)", Code::Unknown),
             ("Audiobookshelf readiness worker stopped", Code::AbsUnreachable),
+            ("open: Radio connection failed (ConnectionFailed)", Code::NetworkUnreachable),
+            ("open: Radio HTTPS needs a synchronized clock", Code::NetworkUnreachable),
+            ("Radio stream disconnected", Code::StreamInterrupted),
         ] {
             let shown = present_in(raw, Journey::PlaySpoken);
             assert_eq!(shown, code.message(), "{raw}");
