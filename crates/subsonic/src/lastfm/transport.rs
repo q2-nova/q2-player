@@ -110,7 +110,8 @@ impl Client {
             .set("Accept", "application/json")
             .send(body.into()).await
         {
-            Ok(response) | Err(crate::http::Error::Status(_, response)) => response,
+            Ok(response) => response,
+            Err(crate::http::Error::Status(_, response)) => *response,
             Err(_) => return Err(Error::Unavailable),
         };
         let status = response.status();

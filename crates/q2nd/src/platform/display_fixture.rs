@@ -129,6 +129,9 @@ fn expired_flip_deadline_and_bad_completion_are_errors_not_presentations() {
         assert!(display.pending.is_some());
         display.pending = Some(tokio::time::Instant::now());
         assert_eq!(display.settle().await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        writer.write_all(&[1]).unwrap();
+        assert!(display.settle().await.is_ok());
+        assert!(display.pending.is_none());
         assert_eq!(counts.begin.load(Ordering::SeqCst), 1);
     });
     drop(display);

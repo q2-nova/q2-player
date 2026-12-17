@@ -960,3 +960,32 @@ fn a_volume_key_pressed_before_the_stream_opens_steps_those_headphones_and_never
     assert_eq!(app.config.playback.volume, 40);
     app.bluetooth.shutdown();
 }
+
+#[test]
+fn disabling_while_linked_transmits_hci_disconnect_before_exit() {
+    let dir = tempdir::Dir::new("disconnect-on-disable");
+    let mut options = Options::simulated(&dir.0);
+    let kept = KeptFake::default();
+    options.fake_kept = Some(kept.clone());
+    let bluetooth = Bluetooth::with_endpoint(options, Arc::new(|| {}), Arc::new(pcm::Endpoint::new()));
+    bluetooth.set_enabled(true);
+    ready(&bluetooth);
+    bluetooth.scan();
+    let limit = Instant::now() + crate::library::TEST_LIVENESS;
+    let found = loop {
+        let state = bluetooth.state();
+        if !state.scanning && state.found.len() == 3 && state.found.iter().all(|d| d.name != "Unnamed Device") { break state; }
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    bluetooth.connect(found.found[0].addr);
+    let limit = Instant::now() + crate::library::TEST_LIVENESS;
+    while bluetooth.state().stream.is_none() {
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    bluetooth.shutdown();
+    let (fake, _) = kept.take().unwrap();
+    assert!(fake.log.commands.contains(&0x0406), "expected HCI DISCONNECT on disable while linked: {:?}", fake.log.commands);
+    assert!(!fake.log.streaming);
+}

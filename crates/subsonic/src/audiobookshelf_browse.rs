@@ -496,6 +496,7 @@ fn network(e: crate::http::Error) -> Error {
     match e {
         crate::http::Error::Status(401 | 403, _) => Error::Auth,
         crate::http::Error::Status(404, _) => Error::Missing,
+        crate::http::Error::Status(511 | 301..=308, _) => Error::Network,
         crate::http::Error::Status(408 | 429 | 500..=599, _) => Error::Server,
         crate::http::Error::Status(_, _) => Error::Protocol,
         _ => Error::Network,
@@ -716,7 +717,7 @@ impl Client {
     ) -> Result<Validated<Page>, Error> {
         let planned = plan(library, media, section, page, limit)?;
         let Some((response, tag)) = self.browse_page_async(&planned, etag).await? else { return Ok(Validated::Unchanged) };
-        let mut parser = if planned.paging == Paging::Preview && !matches!(section, Section::Search(_)) {
+        let parser = if planned.paging == Paging::Preview && !matches!(section, Section::Search(_)) {
             stream::Parser::home(section.home().ok_or(Error::Protocol)?, limit)
         } else {
             stream::Parser::window(stream::Plan { path: planned.keys.clone(),
@@ -724,13 +725,7 @@ impl Client {
         };
         // Socket waits stay in this future. Each parser job consumes only one
         // bounded, already-decoded chunk and returns its resumable projection.
-        let mut body = response.into_decoded();
-        while let Some(chunk) = body.chunk().await {
-            let chunk = chunk.map_err(|_| Error::Protocol)?;
-            parser = tokio::task::spawn_blocking(move || { parser.feed(&chunk)?; Ok::<_, Error>(parser) })
-                .await.map_err(|_| Error::Network)??;
-        }
-        let w = tokio::task::spawn_blocking(move || parser.finish()).await.map_err(|_| Error::Network)??;
+        let w = stream_window(response, parser).await?;
         Ok(Validated::Changed(finish_page(w, &planned, library, media, section, page, limit)?, tag))
     }
 
@@ -746,14 +741,14 @@ impl Client {
         let mut parsers = sections.iter().map(|s| Ok(stream::Parser::home(s.home().ok_or(Error::Protocol)?, limit))).collect::<Result<Vec<_>, Error>>()?;
         let mut body = response.into_decoded();
         while let Some(chunk) = body.chunk().await {
-            let chunk = chunk.map_err(|_| Error::Protocol)?;
+            let chunk = chunk.map_err(|_| Error::Network)?;
             parsers = tokio::task::spawn_blocking(move || {
                 for parser in &mut parsers { parser.feed(&chunk)?; }
                 Ok::<_, Error>(parsers)
-            }).await.map_err(|_| Error::Network)??;
+            }).await.map_err(|_| Error::Protocol)??;
         }
         let windows = tokio::task::spawn_blocking(move || parsers.into_iter().map(stream::Parser::finish).collect::<Result<Vec<_>, Error>>())
-            .await.map_err(|_| Error::Network)??;
+            .await.map_err(|_| Error::Protocol)??;
         let pages = windows.into_iter().zip(sections).map(|(w, section)| {
             let planned = plan(library, media, section, 0, limit)?;
             finish_page(w, &planned, library, media, section, 0, limit)
@@ -771,14 +766,8 @@ impl Client {
         planned.query.push(("sort", "addedAt".into()));
         planned.query.push(("desc", "1".into()));
         let Some((response, _)) = self.browse_page_async(&planned, None).await? else { return protocol() };
-        let mut parser = stream::Parser::window(stream::Plan { path: planned.keys.clone(), start: 0, limit, rows: planned.rows });
-        let mut body = response.into_decoded();
-        while let Some(chunk) = body.chunk().await {
-            let chunk = chunk.map_err(|_| Error::Protocol)?;
-            parser = tokio::task::spawn_blocking(move || { parser.feed(&chunk)?; Ok::<_, Error>(parser) })
-                .await.map_err(|_| Error::Network)??;
-        }
-        let w = tokio::task::spawn_blocking(move || parser.finish()).await.map_err(|_| Error::Network)??;
+        let parser = stream::Parser::window(stream::Plan { path: planned.keys.clone(), start: 0, limit, rows: planned.rows });
+        let w = stream_window(response, parser).await?;
         finish_page(w, &planned, library, media, &Section::Books, 0, limit)
     }
 
@@ -788,12 +777,26 @@ impl Client {
         for (k, v) in &planned.query {
             req = req.query(k, v);
         }
-        if let Some(etag) = etag.filter(|e| e.len() <= 256 && e.is_ascii()) { req = req.set("If-None-Match", etag); }
+        let sent_etag = etag.filter(|e| e.len() <= 256 && e.is_ascii());
+        if let Some(etag) = sent_etag { req = req.set("If-None-Match", etag); }
         let response = req.send(hyper::body::Bytes::new()).await.map_err(network)?;
-        if response.not_modified() { return Ok(None); }
+        if response.not_modified() {
+            return if sent_etag.is_some() { Ok(None) } else { protocol() };
+        }
+        if !(200..300).contains(&response.status()) { return protocol(); }
         let tag = response.header("etag").filter(|e| e.len() <= 256 && e.is_ascii()).map(str::to_owned);
         Ok(Some((response, tag)))
     }
+}
+
+async fn stream_window(response: crate::http::Response, mut parser: stream::Parser) -> Result<Window, Error> {
+    let mut body = response.into_decoded();
+    while let Some(chunk) = body.chunk().await {
+        let chunk = chunk.map_err(|_| Error::Network)?;
+        parser = tokio::task::spawn_blocking(move || { parser.feed(&chunk)?; Ok::<_, Error>(parser) })
+            .await.map_err(|_| Error::Protocol)??;
+    }
+    tokio::task::spawn_blocking(move || parser.finish()).await.map_err(|_| Error::Protocol)?
 }
 
 /// A conditional fetch: the server's copy is the stored one, or it is new
@@ -980,12 +983,12 @@ mod tests {
     fn transient_http_browse_failures_are_server_errors_not_unreachable() {
         for status in [408,429,500,503,599] {
             let response=crate::http::Response::synthetic(status);
-            assert!(matches!(network(crate::http::Error::Status(status,response)),Error::Server));
+            assert!(matches!(network(crate::http::Error::Status(status,Box::new(response))),Error::Server));
         }
-        for (status,expected) in [(401,"auth"),(403,"auth"),(404,"missing"),(418,"protocol")] {
+        for (status,expected) in [(302,"network"),(401,"auth"),(403,"auth"),(404,"missing"),(418,"protocol"),(511,"network")] {
             let response=crate::http::Response::synthetic(status);
-            let actual=network(crate::http::Error::Status(status,response));
-            assert!(matches!((expected,actual),("auth",Error::Auth)|("missing",Error::Missing)|("protocol",Error::Protocol)));
+            let actual=network(crate::http::Error::Status(status,Box::new(response)));
+            assert!(matches!((expected,actual),("network",Error::Network)|("auth",Error::Auth)|("missing",Error::Missing)|("protocol",Error::Protocol)));
         }
     }
     use std::{
@@ -1419,6 +1422,34 @@ mod tests {
             let projected = entry(serde_json::from_value(wire).unwrap(), Rows::Episodes, Media::Podcast, "p", None).unwrap();
             assert_eq!(projected.detail, expected);
         }
+    }
+
+    #[test]
+    fn unfollowed_redirect_and_unconditional_304_are_rejected_in_browse() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let worker = thread::spawn(move || {
+            for head_line in [
+                "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n",
+                "HTTP/1.1 302 Found\r\nLocation: http://portal.invalid/\r\nContent-Length: 0\r\n\r\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                stream.write_all(head_line.as_bytes()).unwrap();
+            }
+        });
+        let client = Client::new(&address, "generated-token", None).unwrap();
+        let c1 = client.clone();
+        assert_eq!(
+            crate::http::block_on(async move { c1.browse_page_validated_async("lib", Media::Book, &Section::Books, 0, 50, None).await }).unwrap().err(),
+            Some(Error::Protocol),
+        );
+        assert_eq!(
+            crate::http::block_on(async move { client.browse_page_validated_async("lib", Media::Book, &Section::Books, 0, 50, Some("\"tag\"")).await }).unwrap().err(),
+            Some(Error::Network),
+        );
+        worker.join().unwrap();
     }
 
 }

@@ -167,7 +167,7 @@ jobs:
           SOURCE_SHA: ${{ needs.build.outputs.source_sha256 }}
           SYMBOLS_SHA: ${{ needs.build.outputs.symbols_sha256 }}
         run: |
-          [[ "$PACKAGE_SHA" =~ ^[a-f0-9]{64}$ && "$RESULT_SHA" =~ ^[a-f0-9]{64}$ && "$SYMBOLS_SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$PACKAGE_SHA" =~ ^[a-f0-9]{64}$ && "$RESULT_SHA" =~ ^[a-f0-9]{64}$ && "$SOURCE_SHA" =~ ^[a-f0-9]{64}$ && "$SYMBOLS_SHA" =~ ^[a-f0-9]{64}$ ]]
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --name q2-player-emulator-rc --dir candidate
           cd candidate

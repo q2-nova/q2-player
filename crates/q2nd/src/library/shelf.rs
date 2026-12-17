@@ -2128,7 +2128,6 @@ pub fn validate_spoken_server(
 ) -> Result<Value, String> {
     use crate::audio::player::TrackSource;
     use std::io::{Read, Seek, SeekFrom};
-    use std::sync::atomic::AtomicBool;
     let paths = crate::config::Paths::new(directory.to_path_buf());
     let mut config = crate::config::Config::default();
     config.storage.reserve_mb = 1;

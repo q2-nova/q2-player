@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 //! An async Subsonic / OpenSubsonic client.
 //!
 //! A [`Call`] names an endpoint and its parameters (and so a cache key) and

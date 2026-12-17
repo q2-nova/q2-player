@@ -96,15 +96,29 @@ impl Display {
         let Some(deadline) = self.pending else { return Ok(()) };
         let handle = self.handle.as_mut().ok_or_else(|| io::Error::other("KMS owner unavailable"))?;
         let readiness = self.readiness.as_ref().ok_or_else(|| io::Error::other("KMS reactor unavailable"))?;
-        tokio::time::timeout_at(deadline, readiness.read_with(|_| {
+        match tokio::time::timeout_at(deadline, readiness.read_with(|_| {
             // SAFETY: unique handle; finish performs one nonblocking read and
             // retains pending state on EAGAIN. No slice/pointer is retained.
             if unsafe { (handle.finish)(handle.pointer.as_ptr()) } != 0 {
                 Err(io::Error::last_os_error())
             } else { Ok(()) }
-        })).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "KMS flip timed out"))??;
-        self.pending = None;
-        Ok(())
+        })).await {
+            Ok(Ok(())) => {
+                self.pending = None;
+                Ok(())
+            }
+            Ok(Err(err)) => Err(err),
+            Err(_) => {
+                // SAFETY: unique handle; finish performs one nonblocking read and
+                // retains pending state on EAGAIN.
+                if unsafe { (handle.finish)(handle.pointer.as_ptr()) } == 0 {
+                    self.pending = None;
+                    return Ok(());
+                }
+                self.pending = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                Err(io::Error::new(io::ErrorKind::TimedOut, "KMS flip timed out"))
+            }
+        }
     }
 
     pub(super) async fn present(&mut self, pixels: &[u32]) -> io::Result<()> {

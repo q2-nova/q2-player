@@ -1,3 +1,4 @@
+#![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 //! A single operation per process. Credentials travel only through private pipes.
 mod delta;
 mod guest;
@@ -212,7 +213,7 @@ fn operate(stream: &mut impl BufRead, mut command: Value, trace: &Trace) -> Resu
                         return Err("Sign-in cancelled".into());
                     }
                     trace.event("action", json!({"action":"agree"}));
-                    guest::accept(&mut http, offer)?;
+                    guest::accept(&mut http, *offer)?;
                     let mut detected = guest::detect(&mut http, lease_endpoint(&link).as_deref())?;
                     for _ in 0..3 {
                         if matches!(detected, Detection::Online) {

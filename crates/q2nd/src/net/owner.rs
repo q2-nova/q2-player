@@ -333,7 +333,7 @@ enum Done<E> {
     Plain,
     ScanStarted { intent: Intent, ok: bool, events_before: u64 },
     ScanResults { intent: Intent, text: Option<String> },
-    Observed { monitor: Monitor<E>, intent: Intent, state: WifiState },
+    Observed(Box<(Monitor<E>, Intent, WifiState)>),
 }
 
 type Running<E> = Pin<Box<dyn Future<Output = Done<E>> + Send>>;
@@ -530,7 +530,7 @@ impl<B: Backend> Owner<B> {
         let (backend, shared, action) = (self.backend.clone(), self.shared.clone(), std::mem::take(&mut self.action));
         self.running = Some(Box::pin(async move {
             let state = observe(&*backend, &shared, &mut monitor, intent, action).await;
-            Done::Observed { monitor, intent, state }
+            Done::Observed(Box::new((monitor, intent, state)))
         }));
     }
 
@@ -647,7 +647,8 @@ impl<B: Backend> Owner<B> {
                     if changed { (self.notify)(); }
                 }
             }
-            Done::Observed { monitor, intent, state } => {
+            Done::Observed(boxed) => {
+                let (monitor, intent, state) = *boxed;
                 let mut changed = false;
                 self.radio.publish(intent.generation, || {
                     let mut s = self.shared.state.lock().unwrap();

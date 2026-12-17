@@ -50,7 +50,7 @@ pub(super) enum SkipReason {
     DifferentBoot,
 }
 pub(super) enum Preparation {
-    Ready(ExitRecord),
+    Ready(Box<ExitRecord>),
     Skipped(SkipReason),
 }
 fn invalid() -> io::Error {
@@ -142,7 +142,7 @@ pub(super) fn prepare_exit(
         &hex[16..20],
         &hex[20..]
     );
-    Ok(Preparation::Ready(ExitRecord {
+    Ok(Preparation::Ready(Box::new(ExitRecord {
         id,
         header: super::crash::Header {
             build: captured.build,
@@ -154,7 +154,7 @@ pub(super) fn prepare_exit(
             wait_status,
             reason,
         },
-    }))
+    })))
 }
 
 #[cfg(test)]

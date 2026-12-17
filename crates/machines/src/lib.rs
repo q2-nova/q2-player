@@ -19,7 +19,6 @@
 //! which method proves which property with what bound.
 //!
 //! The Q2 target has no 64-bit atomics; this crate uses no atomics at all.
-#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod doze;

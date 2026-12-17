@@ -16,7 +16,7 @@ const OFFER_LIFE: Duration = Duration::from_secs(120);
 pub enum Detection {
     Online,
     Delta,
-    Guest(Offer),
+    Guest(Box<Offer>),
     Unsupported,
     Unknown,
 }
@@ -240,7 +240,7 @@ pub fn detect(http: &mut impl Transport, capport: Option<&str>) -> Result<Detect
                 match parse_offer(page, &response.body) {
                     Ok(offer) => {
                         http.decision("recognized_guest_offer");
-                        return Ok(Detection::Guest(offer));
+                        return Ok(Detection::Guest(Box::new(offer)));
                     }
                     Err(reason) => http.decision(reason),
                 }

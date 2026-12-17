@@ -634,7 +634,7 @@ impl Source for GenrePage {
     fn windowed(&self) -> bool { true }
     fn window_page(self: Arc<Self>, lib: Arc<Library>, page: u32, policy: Policy) -> WindowPageTask {
         Box::pin(async move {
-            if page == 0 { return self.load(lib, policy).await.map(|rows| (rows, true).into()); }
+            if page == 0 { return self.load(lib, policy).await.map(|rows| { let more = rows.len().saturating_sub(1) >= 500; (rows, more).into() }); }
             let offset = page.checked_mul(500).ok_or_else(|| LibError::Server("Genre offset exceeds server range".into()))?;
             let albums = lib.clone().fetch_async(calls::album_list_filtered(AlbumListType::ByGenre, 500, offset, Some(&self.name), None), policy).await?.value.album;
             let more = albums.len() == 500;

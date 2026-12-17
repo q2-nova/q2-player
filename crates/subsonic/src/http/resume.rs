@@ -67,7 +67,7 @@ mod tests {
         let result=super::super::block_on(async move {
             match super::super::AgentBuilder::new().build().get(&url).send(Default::default()).await {
                 Ok(response)=>response,
-                Err(super::super::Error::Status(_,response))=>response,
+                Err(super::super::Error::Status(_,response))=>*response,
                 Err(error)=>panic!("generated server failed: {error}"),
             }
         }).unwrap();

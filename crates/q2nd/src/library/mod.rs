@@ -63,7 +63,9 @@ use db::{Db, OfflineSet, PendingCall};
 use serde::{Deserialize, Serialize};
 use subsonic::Streamed;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[cfg(test)]
@@ -896,7 +898,7 @@ impl Library {
     /// 3-18 s on the Q2, 37 s to a settled link). Without it the request
     /// failed at once and the player skipped or stopped. Returns whether the
     /// link is up (the request then goes out either way and reports itself).
-    pub(super) async fn await_radio_for_playback(&self, cancel: &transfer_io::Cancel) -> bool {
+    pub(in crate::library) async fn await_radio_for_playback(&self, cancel: &transfer_io::Cancel) -> bool {
         let ready = || !self.radio_dozing() && !self.link_pending.load(Ordering::Acquire);
         if ready() { return true; }
         self.radio_wanted.fetch_add(1, Ordering::AcqRel);
@@ -1693,8 +1695,10 @@ impl Library {
         struct Done;
         impl Drop for Done { fn drop(&mut self) { FILLING.store(false, Ordering::Release); } }
         let _done = Done;
-        let have = self.local_music_async(None).await.map(|songs| songs.len()).unwrap_or(SHUFFLE_READY);
+        let Ok(existing) = self.local_music_async(None).await else { return };
+        let have = existing.len();
         if have >= SHUFFLE_READY { return; }
+        let mut seen: std::collections::HashSet<String> = existing.into_iter().map(|s| s.id).collect();
         let request = self.clone().fetch_async(subsonic::calls::random_songs(10, None), Policy::NetworkOnly);
         let Ok(found) = health::with_priority(Priority::Background, request).await else { return };
         let owner = self.clone();
@@ -1702,11 +1706,15 @@ impl Library {
         let mut fetched = have;
         for song in found.value.song {
             if fetched >= SHUFFLE_READY || !self.is_online() { break; }
+            if seen.contains(&song.id) { continue; }
             let wanted = variant(&song, quality);
             if !can_prefetch_audio(&song, &wanted) { continue; }
-            if let Ok((_, progress, _hold)) = self.fetch_in_burst_async(song, wanted, false, 0).await {
+            if let Ok((_, progress, _hold)) = self.fetch_in_burst_async(song.clone(), wanted, false, 0).await {
                 progress.finished().await;
-                fetched += 1;
+                let fill = progress.snapshot();
+                if fill.error.is_none() && fill.publication == Some(CachePublication::Published) && seen.insert(song.id) {
+                    fetched += 1;
+                }
             }
         }
         log::info!("shuffle reserve: {fetched} songs on the card");

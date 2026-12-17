@@ -65,8 +65,8 @@ fn with_query(request: crate::http::Request, name: &str, value: &str) -> crate::
 /// ([`Error::Network`]) or a 408/429/5xx ([`Error::Server`]) is not.
 fn reached(result: &Result<crate::http::Response, crate::http::Error>) -> bool {
     match result {
-        Ok(_) => true,
-        Err(crate::http::Error::Status(code, _)) => !matches!(code, 408 | 429 | 500..=599),
+        Ok(r) => (200..300).contains(&r.status()) || r.not_modified(),
+        Err(crate::http::Error::Status(code, _)) => !matches!(code, 301..=308 | 408 | 429 | 500..=599),
         Err(crate::http::Error::Transport(_)) => false,
     }
 }
@@ -344,13 +344,18 @@ impl Client {
         };
         let request = self.request("PATCH", &path).map(|r| r.set("Content-Type", "application/json"));
         let body = Bytes::from(progress.to_string());
-        async move { request?.send(body).await.map_err(error)?; Ok(()) }
+        async move {
+            let r = request?.send(body).await.map_err(error)?;
+            if !(200..300).contains(&r.status()) { return Err(Error::Protocol); }
+            Ok(())
+        }
     }
     /// A POST whose answer is only its status.
     fn posted(&self, path: &str, body: Bytes) -> impl Future<Output = Result<(), Error>> + Send + use<> {
         let request = self.request("POST", path).map(|r| r.set("Content-Type", "application/json"));
         async move {
-            request?.send(body).await.map_err(error)?;
+            let r = request?.send(body).await.map_err(error)?;
+            if !(200..300).contains(&r.status()) { return Err(Error::Protocol); }
             Ok(())
         }
     }
@@ -376,7 +381,11 @@ impl Client {
     pub fn cover_async(&self, item: &str, size: u32) -> impl Future<Output = Result<Vec<u8>, Error>> + Send + use<> {
         let request = self.request("GET", &format!("api/items/{}/cover", segment(item)))
             .map(|r| r.query("width", &size.clamp(1, 1024).to_string()));
-        async move { request?.send(Bytes::new()).await.map_err(error)?.bytes(4 * 1024 * 1024).await.map_err(read_error) }
+        async move {
+            let r = request?.send(Bytes::new()).await.map_err(error)?;
+            if !(200..300).contains(&r.status()) { return Err(Error::Protocol); }
+            r.bytes(4 * 1024 * 1024).await.map_err(read_error)
+        }
     }
     pub fn range_async(&self, path: &str, offset: u64, length: usize, total: u64) -> impl Future<Output = Result<Vec<u8>, Error>> + Send + use<> {
         let checked = if offset >= total || length == 0 || length > 256 * 1024 { Err(Error::Protocol) } else { Ok(()) };
@@ -401,7 +410,7 @@ impl Client {
         if offset>0 {if let Some(tag)=validator {request=request.map(|r|r.set("Range",&format!("bytes={offset}-")).set(if tag.starts_with('"') {"If-Range"} else {"If-Unmodified-Since"},tag));}}
         async move {match request?.send(Bytes::new()).await {
             Ok(response)=>Ok(response),
-            Err(crate::http::Error::Status(412|416,response)) if offset>0=>Ok(response),
+            Err(crate::http::Error::Status(412|416,response)) if offset>0=>Ok(*response),
             Err(e)=>Err(error(e)),
         }}
     }
@@ -997,7 +1006,7 @@ mod wire_tests {
         )
         .unwrap();
         assert_eq!(client.get("api/me"), Err(Error::Auth));
-        assert_eq!(client.get("api/me"), Err(Error::Protocol));
+        assert_eq!(client.get("api/me"), Err(Error::Network));
         assert_eq!(client.get("api/me"), Err(Error::Auth));
         assert_eq!(client.get("api/me"), Err(Error::Missing));
         // The server answered: busy or failing, not unreachable.
@@ -1007,6 +1016,33 @@ mod wire_tests {
             assert_eq!(failure.to_string(), "Audiobookshelf had a problem");
         }
         assert!(!Error::Auth.to_string().contains("private"));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn redirect_on_session_progress_cover_and_probe_is_network_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OBS: AtomicUsize = AtomicUsize::new(0);
+        fn observe(ok: bool) {
+            if !ok { OBS.fetch_add(1, Ordering::Relaxed); }
+        }
+        OBS.store(0, Ordering::Relaxed);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let mut stream = accept_bounded(&listener);
+                request(&mut stream);
+                response(&mut stream, "302 Found", "Location: http://portal.invalid/\r\n", b"<html>portal</html>");
+            }
+        });
+        let client = Client::new(&address, "generated-fixture-token", None).unwrap().observing_reachability(observe);
+        assert_eq!(wait(client.close_session_async("s1")), Err(Error::Network));
+        assert_eq!(wait(client.sync_local_async(&json!({}))), Err(Error::Network));
+        assert_eq!(wait(client.update_progress_async("i1", None, &json!({}))), Err(Error::Network));
+        assert_eq!(wait(client.cover_async("i1", 320)), Err(Error::Network));
+        assert_eq!(OBS.load(Ordering::Relaxed), 4);
+        assert!(!reached(&Err(crate::http::Error::Status(302, Box::new(crate::http::Response::synthetic(302))))));
         worker.join().unwrap();
     }
 }

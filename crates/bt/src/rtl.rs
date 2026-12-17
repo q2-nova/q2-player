@@ -37,7 +37,8 @@ pub fn select_patch(fw: &[u8], rom_version: u8) -> Result<Patch, &'static str> {
         if chip != rom_version as usize + 1 { continue }
         let len = u16le(fw, 14 + 2 * count + 2 * i).ok_or("patch table is truncated")?;
         let offset = u32le(fw, 14 + 4 * count + 4 * i).ok_or("patch table is truncated")? as usize;
-        let mut data = fw.get(offset..offset + len).ok_or("patch data is truncated")?.to_vec();
+        let mut data = fw.get(offset..offset.checked_add(len).ok_or("patch data is truncated")?)
+            .ok_or("patch data is truncated")?.to_vec();
         if len < 4 { return Err("patch is too short") }
         // The last four bytes of the patch carry the file's version.
         data[len - 4..].copy_from_slice(&fw_version.to_le_bytes());
@@ -149,6 +150,10 @@ mod tests {
         let config = fixture::config();
         for cut in 0..config.len() { assert!(uart(&config[..cut]).is_err() || cut == config.len()); }
         assert!(select_patch(b"Realtech", 0).is_err() && uart(&[]).is_err());
+        // Offset + len wrapping must never panic on 32-bit usize targets.
+        let mut wrap = fixture::firmware(&[0], 16);
+        wrap[14 + 4..14 + 4 + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(select_patch(&wrap, 0), Err("patch data is truncated"));
     }
 
     #[test]

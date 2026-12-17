@@ -1787,8 +1787,16 @@ self.scan = Some(Scan { found: Vec::new(), names: VecDeque::new(), inquiring: fa
                 }
             }
             0x13 => {
-                let n = r.u8();
-                for _ in 0..n { r.u16(); self.acl_credits = self.acl_credits.saturating_add(r.u16()).min(self.acl_total); }
+                let n = r.u8() as usize;
+                if p.len() < 1 + 4 * n { return }
+                let active = self.link.as_ref().map(|l| l.handle);
+                for i in 0..n {
+                    let handle = u16::from_le_bytes([p[1 + 2 * i], p[2 + 2 * i]]) & 0x0fff;
+                    let completed = u16::from_le_bytes([p[1 + 2 * n + 2 * i], p[2 + 2 * n + 2 * i]]);
+                    if active == Some(handle) {
+                        self.acl_credits = self.acl_credits.saturating_add(completed).min(self.acl_total);
+                    }
+                }
             }
             0x16 if self.settings.bench_peer.is_some() => self.out.command(PIN_NEGATIVE_REPLY, &r.addr()),
             0x16 => { let mut p = r.addr().to_vec(); p.push(4); p.extend_from_slice(b"0000"); p.extend_from_slice(&[0; 12]); self.out.command(PIN_REPLY, &p); }
@@ -1839,5 +1847,27 @@ self.scan = Some(Scan { found: Vec::new(), names: VecDeque::new(), inquiring: fa
             0x10 => self.fail(format!("Bluetooth controller hardware error {:#04x}", r.u8())),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_packets_event_reads_parallel_handle_and_count_arrays() {
+        let mut host = Host::new(Settings::default(), 0);
+        host.acl_total = 10;
+        host.acl_credits = 1;
+        host.link = Some(Link::new([1; 6], 0x0042, false, 0));
+        // HCI Num Completed Packets (0x13): Num_Handles = 2,
+        // Handles = [0x0099 (other), 0x0042 (active)], Counts = [7, 3].
+        host.event(0x13, &[2, 0x99, 0x00, 0x42, 0x00, 0x07, 0x00, 0x03, 0x00]);
+        assert_eq!(host.acl_credits, 4);
+        // Unknown handle alone does not credit active link; active credits clamp at acl_total.
+        host.event(0x13, &[1, 0x99, 0x00, 0x05, 0x00]);
+        assert_eq!(host.acl_credits, 4);
+        host.event(0x13, &[1, 0x42, 0x00, 0x50, 0x00]);
+        assert_eq!(host.acl_credits, 10);
     }
 }

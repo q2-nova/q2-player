@@ -44,7 +44,8 @@ jobs:
           # #![deny(...)] attributes override these flags, so only
           # await_holding_lock, await_holding_refcell_ref and the clippy.toml
           # lists in rt and net can fail the job.
-          cargo clippy --locked -p q2nd -- -A clippy::all -A clippy::pedantic -A clippy::nursery -A clippy::restriction
+          cargo clippy --locked --workspace -- -A clippy::all -A clippy::pedantic -A clippy::nursery -A clippy::restriction
+          cargo clippy --locked -p q2nd --no-default-features -- -A clippy::all -A clippy::pedantic -A clippy::nursery -A clippy::restriction
       - name: Clippy negative control
         run: |
           # The same command over tests/clippy-bad, which commits one mistake

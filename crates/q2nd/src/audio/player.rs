@@ -1268,7 +1268,14 @@ impl Engine<'_> {
             Cmd::Remove(i) => {
                 let step = qfsm::transition(self.cursor(), qfsm::Event::Remove(i));
                 if let qfsm::Effect::Remove(after) = step.effect {
-                    Arc::make_mut(&mut self.queue).remove(i);
+                    let removed = Arc::make_mut(&mut self.queue).remove(i);
+                    if let Some(orig) = &mut self.original {
+                        if let Some(at) = orig.iter().position(|s| {
+                            s.id == removed.id && s.spoken == removed.spoken && s.radio_url == removed.radio_url
+                        }) {
+                            Arc::make_mut(orig).remove(at);
+                        }
+                    }
                     self.index = step.queue.index;
                     match after {
                         qfsm::AfterRemove::Keep => {}
@@ -1618,6 +1625,9 @@ impl Engine<'_> {
             .map_err(|e| sym_err("decoder", e))?;
         let rate = params.sample_rate.ok_or("unknown sample rate")?;
         let channels = params.channels.map(|c| c.count() as u32).unwrap_or(2);
+        if !(outfsm::Params { rate, channels }).valid() {
+            return Err(format!("Unsupported audio format: {rate} Hz, {channels} channels"));
+        }
         let duration_ms = match (params.n_frames, params.time_base) {
             (Some(n), Some(tb)) => ms_from_time(tb.calc_time(n)),
             _ => song.duration as u64 * 1000,
@@ -2180,6 +2190,28 @@ mod tests {
         assert_eq!(ids, list.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
         engine.handle(Cmd::SetShuffle(false));
         assert!(Arc::ptr_eq(&engine.queue, &list));
+        // Removing while shuffled also removes the track from `original` so unshuffling keeps it removed.
+        engine.handle(Cmd::SetShuffle(true));
+        let dropped_id = engine.queue[1].id.clone();
+        engine.handle(Cmd::Remove(1));
+        assert!(!engine.queue.iter().any(|s| s.id == dropped_id));
+        engine.handle(Cmd::SetShuffle(false));
+        assert_eq!(engine.queue.len(), 4);
+        assert!(!engine.queue.iter().any(|s| s.id == dropped_id));
+    }
+
+    #[test]
+    fn corrupt_zero_sample_rate_track_errors_instead_of_panicking() {
+        let blocking = crate::rt::Blocking::dedicated_thread();
+        let rec = Arc::new(Recorder::default());
+        let mut bad_wav = wav(0.1);
+        bad_wav[24..28].copy_from_slice(&0u32.to_le_bytes());
+        *rec.audio.lock().unwrap() = Some(bad_wav);
+        let mut engine = deterministic_spoken_engine(&blocking, rec);
+        engine.handle(Cmd::Play { songs: Arc::new(vec![song("bad-rate")]), index: 0, shuffle: false });
+        let err = engine.open_current().expect_err("zero sample rate must error");
+        assert!(err.contains("Unsupported audio format") || err.contains("sample rate"), "unexpected error: {err}");
+        assert!(engine.dec.is_none());
     }
 
     #[test]

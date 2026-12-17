@@ -147,7 +147,8 @@ impl<'a> Client<'a> {
         let body = body.to_vec().into();
         self.runtime.block_on(async {
             let raw = match request.send(body).await {
-                Ok(r) | Err(Error::Status(_, r)) => r,
+                Ok(r) => r,
+                Err(Error::Status(_, r)) => *r,
                 Err(error) => {
                     let summary = error.to_string().to_ascii_lowercase();
                     let detail = ["certificate", "tls", "timed out", "connection refused",

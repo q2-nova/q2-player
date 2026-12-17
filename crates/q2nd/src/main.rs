@@ -860,7 +860,7 @@ async fn request(app: &mut App, platform: &mut dyn Platform, r: Request) -> Opti
                 health::pulse();
                 app.net.pause_for_sleep_async().await;
                 let bt_was_on = app.config.bluetooth.enabled;
-                if bt_was_on { app.bluetooth.set_enabled(false); }
+                if bt_was_on { app.bluetooth.shutdown_async().await; }
                 platform.blank_for_suspend().await;
                 let suspend_result = platform.suspend().await;
                 health::pulse();

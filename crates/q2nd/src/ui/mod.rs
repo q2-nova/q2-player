@@ -971,6 +971,9 @@ impl App {
     pub fn await_power_off(&mut self) { self.power = power::transition(self.power, power::Event::AwaitOff).0; }
 
     pub async fn finish_power_async(&mut self, platform: &mut dyn Platform, result: Result<(), String>, returned: Option<Instant>) {
+        if result.is_err() {
+            self.low_battery_shutdown = false;
+        }
         if let Err(error) = &result {
             if !self.sleep_was_screen_on && !self.screen_restore.as_ref().is_some_and(|restore| restore.power) {
                 // Unmanned idle sleep failed or was refused: keep the screen dark
@@ -2037,6 +2040,7 @@ impl App {
             }
         } else {
             self.low_battery_samples = 0;
+            self.low_battery_shutdown = false;
         }
     }
 

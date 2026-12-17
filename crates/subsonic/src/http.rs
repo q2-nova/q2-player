@@ -126,8 +126,8 @@ impl fmt::Display for Transport {
 }
 
 pub enum Error {
-    /// The server answered 400 or above; the response is readable.
-    Status(u16, Response),
+    /// The server answered 300+ (except 304) and was not followed; the response is readable.
+    Status(u16, Box<Response>),
     Transport(Transport),
 }
 
@@ -427,13 +427,18 @@ struct Pool {
 }
 
 impl Pool {
-    fn take(&self, key: &Key) -> Option<Sender> {
+    fn take(&self, key: &Key) -> Option<(u32, Sender)> {
         let epoch = network_epoch();
-        self.idle.lock().unwrap().remove(key).filter(|(e, s)| *e == epoch && !s.is_closed()).map(|(_, s)| s)
+        let mut idle = self.idle.lock().unwrap();
+        idle.retain(|_, (e, s)| *e == epoch && !s.is_closed());
+        idle.remove(key)
     }
-    fn give(&self, key: Key, sender: Sender) {
-        if !sender.is_closed() {
-            self.idle.lock().unwrap().insert(key, (network_epoch(), sender));
+    fn give(&self, key: Key, epoch: u32, sender: Sender) {
+        let current = network_epoch();
+        let mut idle = self.idle.lock().unwrap();
+        idle.retain(|_, (e, s)| *e == current && !s.is_closed());
+        if epoch == current && !sender.is_closed() {
+            idle.insert(key, (epoch, sender));
         }
     }
 }
@@ -807,7 +812,11 @@ impl Request {
                 _ => None,
             };
             let Some(location) = next else {
-                return if response.status >= 400 { Err(Error::Status(response.status, response)) } else { Ok(response) };
+                return if response.status >= 300 && response.status != 304 {
+                    Err(Error::Status(response.status, Box::new(response)))
+                } else {
+                    Ok(response)
+                };
             };
             // Read the redirect's own body so its connection can serve the
             // next request.
@@ -901,9 +910,12 @@ impl Agent {
         let mut pooled = self.pool.take(&key);
         loop {
             let reused = pooled.is_some();
-            let mut sender = match pooled.take() {
-                Some(s) => s,
-                None => open(config, &key, deadline).await?,
+            let (epoch, mut sender) = match pooled.take() {
+                Some(p) => p,
+                None => {
+                    let epoch = network_epoch();
+                    (epoch, open(config, &key, deadline).await?)
+                }
             };
             let full_limit = bound(config.read_timeout.max(config.write_timeout), deadline);
             let fast_retry = reused && idempotent;
@@ -953,7 +965,7 @@ impl Agent {
                 status,
                 status_text: parts.status.canonical_reason().unwrap_or("").to_string(),
                 headers,
-                body: Body { incoming: Some(incoming), sender: Some((key, sender, self.pool.clone())), read_timeout: config.read_timeout, deadline, gzip: gzipped },
+                body: Body { incoming: Some(incoming), sender: Some((key, epoch, sender, self.pool.clone())), read_timeout: config.read_timeout, deadline, gzip: gzipped },
             });
         }
     }
@@ -971,7 +983,7 @@ enum Sent {
 struct Body {
     incoming: Option<Incoming>,
     /// Back to the pool once the body has been read to its end.
-    sender: Option<(Key, Sender, Arc<Pool>)>,
+    sender: Option<(Key, u32, Sender, Arc<Pool>)>,
     read_timeout: Option<Duration>,
     deadline: Option<Instant>,
     gzip: bool,
@@ -1007,9 +1019,9 @@ impl Body {
     }
     fn finish(&mut self, complete: bool) {
         self.incoming = None;
-        if let Some((key, sender, pool)) = self.sender.take() {
+        if let Some((key, epoch, sender, pool)) = self.sender.take() {
             if complete {
-                pool.give(key, sender);
+                pool.give(key, epoch, sender);
             }
         }
     }
@@ -1431,7 +1443,7 @@ mod tests {
             write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone").unwrap();
         });
         match agent().get(&url).call() {
-            Err(Error::Status(404, response)) => assert_eq!(response.into_string().unwrap(), "gone"),
+            Err(Error::Status(404, response)) => assert_eq!((*response).into_string().unwrap(), "gone"),
             other => panic!("{other:?}"),
         }
         server.join().unwrap();
@@ -1676,6 +1688,53 @@ mod tests {
     fn a_blocking_call_on_a_runtime_thread_is_refused() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async { let _ = agent().get("http://127.0.0.1:9/").call(); });
+    }
+
+    #[test]
+    fn unfollowed_redirects_return_status_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/redirect", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            head(&mut reader).unwrap();
+            write!(socket, "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 5\r\n\r\nhello").unwrap();
+        });
+        let agent = AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(5)).build();
+        match agent.get(&url).call() {
+            Err(Error::Status(302, response)) => assert_eq!((*response).into_string().unwrap(), "hello"),
+            other => panic!("expected Status(302), got {other:?}"),
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn connection_created_before_network_change_is_not_pooled_after() {
+        let _guard = EPOCH.lock().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(first.try_clone().unwrap());
+            head(&mut reader).unwrap();
+            reply(&mut first, "", b"one");
+            go_rx.recv().unwrap();
+            let (mut second, _) = listener.accept().unwrap();
+            let mut reader2 = BufReader::new(second.try_clone().unwrap());
+            let _ = head(&mut reader2).unwrap();
+            reply(&mut second, "", b"two");
+        });
+        let agent = agent();
+        let resp = agent.get(&url).call().unwrap();
+        // Flip the epoch after open() / headers arrived, before the body is read & returned.
+        network_changed();
+        let mut buf = [0u8; 3];
+        std::io::Read::read_exact(&mut resp.into_reader(), &mut buf).unwrap();
+        assert_eq!(&buf, b"one");
+        go_tx.send(()).unwrap();
+        assert_eq!(agent.get(&url).call().unwrap().into_string().unwrap(), "two");
+        server.join().unwrap();
     }
 
     #[test]

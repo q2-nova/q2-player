@@ -285,7 +285,7 @@ impl Client {
             clock.await?;
             let resp=match req.send(Default::default()).await {
                 Ok(response)=>response,
-                Err(crate::http::Error::Status(412|416,response)) if offset>0=>response,
+                Err(crate::http::Error::Status(412|416,response)) if offset>0=>*response,
                 Err(error)=>return Err(map_err_async(error).await),
             };
             let kind=resp.header("Content-Type").map(str::to_string);
@@ -372,7 +372,8 @@ impl Client {
             if !valid { return Err(Error::Json("missing cover identity".into())); }
             clock.await?;
             let response = match request.send(Default::default()).await {
-                Ok(response) | Err(crate::http::Error::Status(404, response)) => response,
+                Ok(response) => response,
+                Err(crate::http::Error::Status(404, response)) => *response,
                 Err(crate::http::Error::Status(status, _)) => return Err(Error::Http(status)),
                 Err(_) => return Err(Error::Network("Cover art unavailable".into())),
             };
@@ -509,7 +510,7 @@ async fn map_err_async(error: crate::http::Error) -> Error {
     match error {
         crate::http::Error::Status(401, _) => Error::Http(401),
         crate::http::Error::Status(511 | 301..=308, _) => Error::Network("captive portal redirect".into()),
-        crate::http::Error::Status(code, response) => match document(response).await {
+        crate::http::Error::Status(code, response) => match document(*response).await {
             Err(api @ Error::Api {..}) => api,
             _ => Error::Http(code),
         },

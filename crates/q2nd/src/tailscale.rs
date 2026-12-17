@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! Card-local Tailscale, supervised off the UI thread. Userspace networking
 //! needs neither a TUN driver nor changes to stock DNS/routing.
-use std::io::{self, Read, Write};
+#[cfg(test)]
+use std::io::Read;
+use std::io::{self, Write};
 use std::os::unix::fs::FileTypeExt;
 use crate::metrics::{Event, ProbePhase};
 use std::os::unix::process::ExitStatusExt;

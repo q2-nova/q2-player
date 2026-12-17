@@ -13,7 +13,7 @@ pub use q2_ldac::Quality as LdacQuality;
 const RTP: usize = 12;
 
 pub enum Coder {
-    Sbc { encoder: sbc::Encoder, per_packet: usize },
+    Sbc { encoder: Box<sbc::Encoder>, per_packet: usize },
     Aac { encoder: q2_aac::Encoder, rate: u32, room: usize },
     AptX { encoder: q2_aptx::Encoder, frames: usize },
     Ldac { encoder: q2_ldac::Encoder, unit: usize },
@@ -23,7 +23,7 @@ impl Coder {
     pub fn new(stream: Stream, ldac: LdacQuality) -> Result<Coder, String> {
         let mtu = stream.mtu;
         Ok(match stream.codec {
-            Codec::Sbc(params) => Coder::Sbc { encoder: sbc::Encoder::new(params), per_packet: (mtu.saturating_sub(RTP + 1) / params.frame_len()).clamp(1, 15) },
+            Codec::Sbc(params) => Coder::Sbc { encoder: Box::new(sbc::Encoder::new(params)), per_packet: (mtu.saturating_sub(RTP + 1) / params.frame_len()).clamp(1, 15) },
             Codec::Aac { rate, bitrate } => Coder::Aac { encoder: q2_aac::Encoder::new(rate, bitrate)?, rate, room: mtu.saturating_sub(RTP).max(64) },
             Codec::AptX { rate } | Codec::AptXHd { rate } => {
                 let hd = matches!(stream.codec, Codec::AptXHd { .. });

@@ -9,14 +9,29 @@ pub(super) struct DescriptorRecovery {
     pending: Option<i32>,
 }
 
+fn has_errno(lower: &str, code: i32) -> bool {
+    let mut rest = lower;
+    while let Some(pos) = rest.find("os error ") {
+        rest = &rest[pos + "os error ".len()..];
+        let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits_len > 0
+            && rest.as_bytes().get(digits_len) == Some(&b')')
+            && rest[..digits_len].parse::<i32>().ok() == Some(code)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The current backend boundary carries strings. Recognize only the two exact
 /// OS error classes, never export the error text or treat every I/O error alike.
 fn descriptor_code(error: &str) -> Option<i32> {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("file descriptor in bad state") || lower.contains("os error 77") {
+    if lower.contains("file descriptor in bad state") || has_errno(&lower, libc::EBADFD) {
         Some(libc::EBADFD)
     } else if lower.contains("bad file descriptor") || lower.contains("invalid file descriptor")
-        || lower.contains("os error 9)") {
+        || has_errno(&lower, libc::EBADF) {
         Some(libc::EBADF)
     } else { None }
 }
@@ -112,7 +127,9 @@ mod tests {
     #[test]
     fn descriptor_retry_budget_requires_sustained_progress_and_recognizes_only_fd_errors() {
         assert_eq!(descriptor_code("read: Invalid file descriptor (os error 9)"), Some(libc::EBADF));
+        assert_eq!(descriptor_code(&format!("write: failed (os error {})", libc::EBADFD)), Some(libc::EBADFD));
         assert_eq!(descriptor_code("File descriptor in bad state"), Some(libc::EBADFD));
+        assert_eq!(descriptor_code("stream suspended (os error 92)"), None);
         assert_eq!(descriptor_code("connection reset (os error 104)"), None);
         crate::ux::reset_for_test();
         let mut recovery = DescriptorRecovery::default();

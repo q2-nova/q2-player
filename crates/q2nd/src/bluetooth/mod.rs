@@ -700,6 +700,15 @@ impl Bluetooth {
         let retiring = self.retiring.lock().unwrap().take();
         if let Some(thread) = retiring { let _ = thread.join(); }
     }
+
+    /// Stops the controller and waits asynchronously until its thread has closed the port.
+    pub async fn shutdown_async(&self) {
+        self.set_enabled(false);
+        let retiring = self.retiring.lock().unwrap().take();
+        if let Some(thread) = retiring {
+            let _ = crate::rt::spawn_blocking(move |_| { let _ = thread.join(); }).await;
+        }
+    }
 }
 
 impl Drop for Bluetooth {
@@ -1055,6 +1064,7 @@ fn run(blocking: &Blocking, session: &Session, options: &Options, woken: &PipeRe
     let mut media: Option<Media> = None;
     let mut buffer = [0u8; 4096];
     let mut stopping: Option<Instant> = None;
+    let mut disconnect_flushed = false;
     let mut user_connect: Option<Addr> = None;
     let mut counters = (0, 0, 0);
     let mut last_diagnostics = Diagnostics::default();
@@ -1087,7 +1097,7 @@ fn run(blocking: &Blocking, session: &Session, options: &Options, woken: &PipeRe
         let now = now_us / 1000;
         // Stop: disconnect, give the controller a moment to send it, then leave.
         if session.stop.load(Ordering::Acquire) && stopping.is_none() { stopping = Some(Instant::now()); host.command(Command::Disconnect); }
-        if stopping.is_some_and(|since| since.elapsed() >= Duration::from_millis(if shared.state.lock().unwrap().link == Link::Idle { 0 } else { 300 })) { break }
+        if stopping.is_some_and(|since| disconnect_flushed && (!host.linked() || since.elapsed() >= Duration::from_millis(300))) { break }
         // A stopping session leaves new requests for its successor. The host takes commands only
         // when ready: requests made during bring-up or a re-run of the start-up commands wait.
         // Requests are kept here from when they arrive until the host can take them.
@@ -1242,6 +1252,7 @@ fn run(blocking: &Blocking, session: &Session, options: &Options, woken: &PipeRe
             if let Err(error) = wire.write(blocking, &out) { return failed(format!("Bluetooth port: {error}")) }
             telemetry.wrote(started.elapsed().as_millis() as u64);
         }
+        if stopping.is_some() { disconnect_flushed = true; }
         let mut flush_volume = false;
         for event in host.events().collect::<Vec<_>>() {
             match event {
@@ -1481,7 +1492,7 @@ fn run(blocking: &Blocking, session: &Session, options: &Options, woken: &PipeRe
         }
         telemetry.update(now, &host, media.as_mut(), snapshot, latest.0, latest.2);
         // The restore/correction was queued after host.poll. Write it before sleeping on an idle link.
-        if flush_volume { continue }
+        if flush_volume || (stopping.is_some() && !host.linked()) { continue }
         let idle_cap = if host.ready()
             && media.is_none()
             && !host.scanning()

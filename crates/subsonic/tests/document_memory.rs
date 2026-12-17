@@ -98,7 +98,7 @@ fn sink<T: Streamed>(call: &Call<T>, text: &[u8]) -> Measured {
     let profiler = dhat::Profiler::builder().testing().build();
     let mut scanner = Scanner::new(field, T::shape()).network();
     let mut kept = T::default();
-    let mut feed = |record: &[u8], target: usize| -> subsonic::Result<()> {
+    let feed = |record: &[u8], target: usize| -> subsonic::Result<()> {
         // Parse it as the store would, then drop it.
         let mut one = T::default();
         one.push(target, 0, record).map_err(|e| subsonic::Error::Json(e.to_string()))?;

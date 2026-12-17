@@ -782,7 +782,8 @@ impl Paths {
         let internal_bytes = read_file(blocking, internal).ok();
         let stored = internal_bytes.as_deref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .and_then(|text| Config::from_toml(text).ok());
+            .and_then(|text| Config::from_toml(text).ok())
+            .map(Config::validated);
         let (config, revision) = if self.writable_config {
             self.load_with_card(blocking, stored)
         } else {
@@ -810,7 +811,7 @@ impl Paths {
         match card {
             Ok(bytes) => {
                 let fingerprint = config_fingerprint(&bytes);
-                let parsed = std::str::from_utf8(&bytes).ok().and_then(|text| Config::from_toml(text).ok());
+                let parsed = std::str::from_utf8(&bytes).ok().and_then(|text| Config::from_toml(text).ok()).map(Config::validated);
                 crate::record_profile_stage("profile-config-parse-returned");
                 let Some(card) = parsed else {
                     log::warn!("Card settings are invalid; keeping the card file and using the internal settings");
@@ -1190,6 +1191,17 @@ session = "generated-session"
         restart.writable_config = false;
         restart.config_revision = Default::default();
         assert_eq!(restart.load_config(&crate::rt::Blocking::dedicated_thread()), changed);
+    }
+
+    #[test]
+    fn installed_load_validates_bounds_on_card_and_internal_configs() {
+        let paths = installed_fixture("clamp-installed");
+        std::fs::write(
+            &paths.config_path,
+            "[playback]\nmax_volume = 50\nvolume = 100\n[display]\nbrightness = 0\n",
+        ).unwrap();
+        let loaded = paths.load_config(&crate::rt::Blocking::dedicated_thread());
+        assert_eq!((loaded.playback.max_volume, loaded.playback.volume, loaded.display.brightness), (50, 50, 1));
     }
 
     fn blocking() -> crate::rt::Blocking { crate::rt::Blocking::dedicated_thread() }

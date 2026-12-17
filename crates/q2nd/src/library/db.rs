@@ -168,7 +168,7 @@ pub(crate) fn page_etag(head: &str) -> Option<String> {
 fn reset_music_data(_blocking: &crate::rt::Blocking, conn:&Connection)->rusqlite::Result<Vec<PathBuf>> {
     let mut obsolete={let mut query=conn.prepare("SELECT path FROM song_cache UNION ALL SELECT path FROM offline_songs")?;
         query.query_map([],|row|row.get::<_,String>(0).map(PathBuf::from))?.collect::<rusqlite::Result<Vec<_>>>()?};
-    conn.execute_batch("DELETE FROM followed_playlists; DELETE FROM auto_downloads WHERE kind='music'; DELETE FROM responses; DELETE FROM song_cache; DELETE FROM cached_song_meta; DELETE FROM offline_songs; DELETE FROM offline_sets; DELETE FROM download_queue; DELETE FROM pending; DELETE FROM kv WHERE key IN ('queue','auto-rotation'); DELETE FROM kv WHERE key='music-scan-marker'; DELETE FROM kv WHERE key='music-stale-before'; DELETE FROM offline_art_refs WHERE kind='music'; DELETE FROM album_catalog_head; DELETE FROM album_catalog_entries; DELETE FROM album_catalog_groups; DELETE FROM album_catalog_versions; DELETE FROM album_catalog_markers;")?;
+    conn.execute_batch("DELETE FROM followed_playlists; DELETE FROM auto_downloads WHERE kind='music'; DELETE FROM responses; DELETE FROM song_cache; DELETE FROM cached_song_meta; DELETE FROM offline_songs; DELETE FROM offline_sets; DELETE FROM offline_artists; DELETE FROM download_queue; DELETE FROM pending; DELETE FROM kv WHERE key IN ('queue','auto-rotation'); DELETE FROM kv WHERE key='music-scan-marker'; DELETE FROM kv WHERE key='music-stale-before'; DELETE FROM offline_art_refs WHERE kind='music'; DELETE FROM album_catalog_head; DELETE FROM album_catalog_entries; DELETE FROM album_catalog_groups; DELETE FROM album_catalog_versions; DELETE FROM album_catalog_markers;")?;
     {let mut query=conn.prepare("DELETE FROM offline_art WHERE NOT EXISTS (SELECT 1 FROM offline_art_refs WHERE art=offline_art.key) RETURNING path")?;
         obsolete.extend(query.query_map([],|row|row.get::<_,String>(0).map(PathBuf::from))?.collect::<rusqlite::Result<Vec<_>>>()?);}
     Ok(obsolete)
@@ -991,15 +991,18 @@ impl Db {
             return;
         }
         let stored = (|| -> rusqlite::Result<()> {
-            let row: i64 = self.conn.query_row(
+            let tx = self.conn.unchecked_transaction()?;
+            let row: i64 = tx.query_row(
                 "INSERT INTO responses (key, body, fetched) VALUES (?1, zeroblob(?2), ?3)
                  ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched = excluded.fetched RETURNING rowid",
                 params![key, count.0 as i64, now()], |r| r.get(0))?;
-            let blob = self.conn.blob_open(rusqlite::MAIN_DB, "responses", "body", row, false)?;
-            let mut out = std::io::BufWriter::with_capacity(16 * 1024, blob);
-            write(&mut out).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            std::io::Write::flush(&mut out).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(())
+            {
+                let blob = tx.blob_open(rusqlite::MAIN_DB, "responses", "body", row, false)?;
+                let mut out = std::io::BufWriter::with_capacity(16 * 1024, blob);
+                write(&mut out).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                std::io::Write::flush(&mut out).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            }
+            tx.commit()
         })();
         // A partial value must not be read back as a stored response.
         if stored.is_err() { let _ = self.conn.execute("DELETE FROM responses WHERE key = ?1", [key]); }
@@ -1516,21 +1519,9 @@ impl Db {
     }
 
     /// Forgets everything tied to a server: for a change of server or user.
+    #[cfg(test)]
     pub fn reset(&self, blocking: &crate::rt::Blocking) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = self.song_cache_lru(blocking, usize::MAX >> 1).into_iter().map(|(_, _, p, _)| p).collect();
-        if let Ok(mut st) = self.conn.prepare("SELECT path FROM offline_songs") {
-            if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
-                files.extend(rows.filter_map(Result::ok).map(PathBuf::from));
-            }
-        }
-        let _ = self.conn.execute_batch(
-            "DELETE FROM followed_playlists; DELETE FROM auto_downloads WHERE kind='music'; DELETE FROM responses; DELETE FROM song_cache; DELETE FROM cached_song_meta; DELETE FROM offline_songs; DELETE FROM offline_sets;
-             DELETE FROM download_queue; DELETE FROM pending; DELETE FROM kv WHERE key = 'queue';
-             DELETE FROM kv WHERE key IN ('music-scan-marker', 'music-stale-before');
-             DELETE FROM album_catalog_head; DELETE FROM album_catalog_entries; DELETE FROM album_catalog_groups;
-             DELETE FROM album_catalog_versions; DELETE FROM album_catalog_markers;",
-        );
-        files
+        reset_music_data(blocking, &self.conn).unwrap_or_default()
     }
 }
 
@@ -2163,6 +2154,20 @@ mod tests {
             assert_eq!(version, super::SCHEMA_VERSION);
             assert!(table_exists(&db.conn), "stale user_version must re-run DDL");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reset_clears_offline_artists_table() {
+        let base = crate::library::generated_test_directory("db-reset-artists");
+        let root = base.join(format!("run-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        let blocking = crate::rt::Blocking::dedicated_thread();
+        let db = Db::open(&blocking, &root.join("library.sqlite")).unwrap();
+        db.upsert_offline_artist(&blocking, "art-1", "Artist One", Some("Bio"), &[], None, 10).unwrap();
+        assert!(db.offline_artist(&blocking, "art-1").unwrap().is_some());
+        db.reset(&blocking);
+        assert!(db.offline_artist(&blocking, "art-1").unwrap().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

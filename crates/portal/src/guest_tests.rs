@@ -88,7 +88,7 @@ impl Transport for Fake {
 
 fn offer(http: &mut Fake) -> Offer {
     match detect(http, None).unwrap() {
-        Detection::Guest(offer) => offer,
+        Detection::Guest(offer) => *offer,
         _ => panic!("expected a guest offer"),
     }
 }

@@ -707,3 +707,19 @@ fn periodic_battery_coalesces_pending_ticks_and_wake_discards_older_result() {
     assert_eq!(probe.reads, 2, "no immediate duplicate observation after wake");
     player.send(Cmd::Quit);
 }
+
+#[test]
+fn battery_recovery_or_poweroff_refusal_clears_low_battery_shutdown_latch() {
+    let _exclusive = crate::ui::TEST_FIXTURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (mut app, player) = fixture();
+    let now = Instant::now() + Duration::from_secs(60);
+    app.low_battery_shutdown = true;
+    app.apply_battery(Battery { level: Some(5), plugged: false, charging: false }, now);
+    assert!(!app.low_battery_shutdown, "battery recovery clears low-battery shutdown latch");
+    app.low_battery_shutdown = true;
+    let mut probe = BatteryProbe::new(false);
+    let ui = crate::rt::Ui::new().unwrap();
+    ui.block_on(app.finish_power_async(&mut probe, Err("Poweroff refused".into()), None));
+    assert!(!app.low_battery_shutdown, "failed poweroff clears low-battery shutdown latch");
+    player.send(Cmd::Quit);
+}

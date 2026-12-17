@@ -101,9 +101,23 @@ impl Code {
         if let Some(code) = Self::ALL.iter().find(|code| raw.contains(code.message())) { return Some(*code); }
         let s = raw.to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
-        Some(if has(&["file descriptor", "bad file", "os error 9"]) { Self::Descriptor }
+        let has_errno = |code: i32| {
+            let mut rest = s.as_str();
+            while let Some(pos) = rest.find("os error ") {
+                rest = &rest[pos + "os error ".len()..];
+                let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+                if digits_len > 0
+                    && rest.as_bytes().get(digits_len) == Some(&b')')
+                    && rest[..digits_len].parse::<i32>().ok() == Some(code)
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        Some(if has(&["file descriptor", "bad file"]) || has_errno(libc::EBADF) || has_errno(libc::EBADFD) { Self::Descriptor }
         else if has(&["insert a card"]) { Self::CardUnavailable }
-        else if has(&["no space", "card is full", "card full", "storage full", "os error 28"]) { Self::CardFull }
+        else if has(&["no space", "card is full", "card full", "storage full"]) || has_errno(libc::ENOSPC) { Self::CardFull }
         else if has(&["set up audiobookshelf"]) { Self::AbsNotConfigured }
         else if has(&["wrong user name", "password", "unauthorized", "http 401", "http 403", "forbidden"]) { Self::Auth }
         else if has(&["set up navidrome", "no server configured", "no server set up", "not configured"]) { Self::NavidromeNotConfigured }
@@ -115,8 +129,8 @@ impl Code {
         else if has(&["needs a connection", "not available offline", "you're offline", "offline mode"]) { Self::Offline }
         else if has(&["timed out", "timeout", "took too long"]) { Self::Timeout }
         else if has(&["audiobookshelf", "audiobook server"]) && has(&["unavailable", "unreachable", "disconnected", "connect", "stream:", "network", "worker stopped", "returned no"]) { Self::AbsUnreachable }
-        else if has(&["file unavailable", "no such file", "os error 2)", "missing from the card"]) { Self::FileMissing }
-        else if has(&["card:", "read-only file system", "input/output error", "os error 5"]) { Self::CardError }
+        else if has(&["file unavailable", "no such file", "missing from the card"]) || has_errno(libc::ENOENT) { Self::FileMissing }
+        else if has(&["card:", "read-only file system", "input/output error"]) || has_errno(libc::EIO) { Self::CardError }
         else if has(&["database", "sqlite", "index"]) && has(&["unable", "failed", "error", "unavailable"]) { Self::Database }
         else if has(&["decode", "unsupported", "symphonia", "malformed", "unknown format"]) { Self::Decode }
         else if has(&["pcm", "alsa", "audio output", "dac"]) { Self::Output }
@@ -743,6 +757,7 @@ mod tests {
     #[test]
     fn raw_errors_become_plain_messages_with_codes() {
         reset_for_test();
+        let ebadfd = format!("write failed (os error {})", libc::EBADFD);
         for (raw, code) in [
             ("Invalid file descriptor (os error 9)", Code::Descriptor),
             ("connection refused (os error 111)", Code::NetworkUnreachable),
@@ -750,6 +765,9 @@ mod tests {
             ("stream: connection reset by peer", Code::StreamInterrupted),
             ("Audiobookshelf account changed; select this book again (generation 3)", Code::AbsChanged),
             ("card: No space left on device (os error 28)", Code::CardFull),
+            (ebadfd.as_str(), Code::Descriptor),
+            ("stream pipe interrupted (os error 92)", Code::Unknown),
+            ("unrelated socket reset (os error 54)", Code::Unknown),
             ("Audiobookshelf readiness worker stopped", Code::AbsUnreachable),
         ] {
             let shown = present_in(raw, Journey::PlaySpoken);
