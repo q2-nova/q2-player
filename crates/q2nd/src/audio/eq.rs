@@ -386,12 +386,11 @@ mod tests {
     /// The decoders' standard sample rates: every AAC rate and the higher
     /// FLAC, WAV and ALAC rates.
     const RATES: [u32; 15] = [7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000, 176400, 192000];
-    /// The chain's largest power gain on 2 × (points + 1) frequencies from
-    /// 0 Hz to Nyquist, uniform in Hz and logarithmic from 1 Hz, and its
-    /// frequency. Each filter is evaluated as a complex ratio, independent
-    /// of `Power`. 2^14 points space the uniform grid 1/16 of the
-    /// narrowest valid resonance apart (Q 20 at 0.49 × the rate) and the
-    /// logarithmic grid 1/70 of it at low frequencies.
+    /// The chain's largest power gain from 0 Hz to Nyquist, evaluated on
+    /// 2 × (points + 1) uniform and logarithmic frequencies with 40-step
+    /// golden-section refinement around every local grid peak so narrow
+    /// near-Nyquist resonances straddling grid samples are measured accurately.
+    /// Each filter is evaluated as a complex ratio, independent of `Power`.
     fn reference_peak(chain: &Chain, rate: u32, points: usize) -> (f64, f64) {
         let nyquist = rate as f64 / 2.0;
         let power = |hz: f64| -> f64 {
@@ -403,9 +402,49 @@ mod tests {
                 (num.0 * num.0 + num.1 * num.1) / (den.0 * den.0 + den.1 * den.1)
             }).product()
         };
-        (0..=points).map(|i| nyquist * i as f64 / points as f64)
-            .chain((0..=points).map(|i| nyquist.powf(i as f64 / points as f64)))
-            .map(|hz| (power(hz), hz)).fold((0.0, 0.0), |best, p| if p.0 > best.0 { p } else { best })
+        let refine = |mut lo: f64, mut hi: f64| -> (f64, f64) {
+            const PHI: f64 = 0.618_033_988_749_894_9;
+            let (mut x1, mut x2) = (hi - PHI * (hi - lo), lo + PHI * (hi - lo));
+            let (mut f1, mut f2) = (power(x1), power(x2));
+            for _ in 0..40 {
+                if f1 < f2 {
+                    lo = x1; x1 = x2; f1 = f2;
+                    x2 = lo + PHI * (hi - lo); f2 = power(x2);
+                } else {
+                    hi = x2; x2 = x1; f2 = f1;
+                    x1 = hi - PHI * (hi - lo); f1 = power(x1);
+                }
+            }
+            let mid = 0.5 * (lo + hi);
+            [(power(lo), lo), (f1, x1), (f2, x2), (power(mid), mid), (power(hi), hi)]
+                .into_iter().fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
+        };
+        let mut best = (0.0, 0.0);
+        let mut scan = |grid: Vec<(f64, f64)>| {
+            for &p in &grid {
+                if p.0 > best.0 { best = p; }
+            }
+            if grid.len() >= 2 {
+                if grid[0].0 >= grid[1].0 && grid[0].0 > 1.0 {
+                    let r = refine(grid[0].1, grid[1].1);
+                    if r.0 > best.0 { best = r; }
+                }
+                let last = grid.len() - 1;
+                if grid[last].0 >= grid[last - 1].0 && grid[last].0 > 1.0 {
+                    let r = refine(grid[last - 1].1, grid[last].1);
+                    if r.0 > best.0 { best = r; }
+                }
+            }
+            for i in 1..grid.len().saturating_sub(1) {
+                if grid[i].0 >= grid[i - 1].0 && grid[i].0 >= grid[i + 1].0 && grid[i].0 > 1.0 {
+                    let r = refine(grid[i - 1].1, grid[i + 1].1);
+                    if r.0 > best.0 { best = r; }
+                }
+            }
+        };
+        scan((0..=points).map(|i| { let hz = nyquist * i as f64 / points as f64; (power(hz), hz) }).collect());
+        scan((0..=points).map(|i| { let hz = nyquist.powf(i as f64 / points as f64); (power(hz), hz) }).collect());
+        best
     }
     /// Valid settings weighted toward the sharpest responses: besides values
     /// uniform over each range, a Q from 15 to 20, a gain within ±2 dB and
@@ -440,6 +479,26 @@ mod tests {
                 proptest::prop_assert!(preamp >= profile.min(-peak - 1.0) - 0.05, "preamp {:.4} dB for a {:.4} dB peak, {} Hz stream", preamp, peak, rate);
             }
         }
+    }
+    /// A sharp near-Nyquist peak + low-shelf pair whose +36.56 dB resonance at
+    /// 11,681.21 Hz straddles a uniform 2^14 grid at 24 kHz.
+    #[test]
+    fn sharp_near_nyquist_peak_and_shelf_pair_meets_preamp_bound() {
+        let filters = vec![
+            Filter { kind: Kind::Peak, hz: 11681.250197711357, gain: 27.91836859110983, q: 18.877727503998052 },
+            Filter { kind: Kind::LowShelf, hz: 11264.72313550299, gain: -21.84888835658775, q: 10.828446475053815 },
+        ];
+        let settings = Settings {
+            headphone_enabled: true,
+            headphone: Some(Profile { name: "generated".into(), source: "generated".into(), preamp: 0.0, filters }),
+            ..Default::default()
+        };
+        let chain = Chain::new(&settings, 24000, 0);
+        let preamp = 20.0 * chain.gain.log10();
+        let (peak, hz) = reference_peak(&chain, 24000, 1 << 14);
+        let peak = 10.0 * peak.max(1.0).log10();
+        assert!(peak + preamp <= -1.0 + 1e-9, "{:+.4} dB at {:.2} Hz", peak + preamp, hz);
+        assert!(preamp >= -peak - 1.0 - 0.05, "preamp {:.4} dB for a {:.4} dB peak", preamp, peak);
     }
     /// A sharp low shelf near Nyquist: its +8.34 dB peak at 3,567 Hz is
     /// narrower than the spacing of 1,025 logarithmic frequencies there.
