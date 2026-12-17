@@ -1,11 +1,12 @@
 [workspace]
 resolver = "2"
 members = ["crates/portal-trace", "crates/portal", "crates/subsonic", "crates/machines", "crates/bt", "crates/codecs/q2-aac", "crates/codecs/q2-aptx", "crates/codecs/q2-ldac", "crates/q2nd"]
-# The patched libsqlite3-sys, symphonia crates and zune-jpeg are dependencies, not members
-# (crates/vendor/*/README.q2.md). build/ holds other source trees (the rustc
-# source of tools/x2000_toolchain.py), which are not part of this workspace.
+# The patched libsqlite3-sys, symphonia crates, zune-jpeg and png are dependencies,
+# not members (crates/vendor/*/README.q2.md). build/ holds other source trees
+# (the rustc source of tools/x2000_toolchain.py), which are not part of this workspace.
 exclude = ["build", "crates/vendor/libsqlite3-sys", "crates/vendor/symphonia-bundle-mp3",
     "crates/vendor/symphonia-bundle-flac", "crates/vendor/symphonia-codec-alac", "crates/vendor/zune-jpeg",
+    "crates/vendor/png",
     "crates/vendor/symphonia-core", "crates/vendor/symphonia-metadata", "crates/vendor/symphonia-format-isomp4",
     "crates/vendor/symphonia-format-riff"]
 
@@ -198,3 +199,6 @@ symphonia-format-riff = { path = "crates/vendor/symphonia-format-riff" }
 # zune-jpeg 0.5.15 with MSA colour conversion and chroma upsampling behind the
 # runtime capability check (crates/vendor/zune-jpeg/README.q2.md).
 zune-jpeg = { path = "crates/vendor/zune-jpeg" }
+# png 0.18.1 with MSA scanline unfiltering behind the runtime capability check
+# (crates/vendor/png/README.q2.md).
+png = { path = "crates/vendor/png" }
