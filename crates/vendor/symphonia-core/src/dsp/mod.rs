@@ -10,3 +10,5 @@
 pub mod complex;
 pub mod fft;
 pub mod mdct;
+// [q2 patch] MSA FFT and IMDCT kernels for the Q2.
+pub(crate) mod q2msa;

@@ -73,3 +73,8 @@ version = "0.4"
 version = "6.1.0"
 optional = true
 default-features = false
+
+# [q2 patch] cfg set for MSA-disabled comparison builds (README.q2.md).
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(q2_dsp_no_msa)"]

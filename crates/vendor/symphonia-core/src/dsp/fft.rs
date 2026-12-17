@@ -174,14 +174,15 @@ impl Fft {
         }
     }
 
-    /// Calculate the FFT.
-    pub fn fft(&self, x: &[Complex], y: &mut [Complex]) {
+    /// Calculate the FFT using an explicit permutation slice (for IMDCT dispatch).
+    #[inline]
+    pub(crate) fn fft_with_perm(perm: &[u16], x: &[Complex], y: &mut [Complex]) {
         let n = x.len();
-        assert_eq!(n, y.len());
-        assert_eq!(n, self.perm.len());
+        debug_assert_eq!(n, y.len());
+        debug_assert_eq!(n, perm.len());
 
         // Bit reversal using pre-computed permutation table.
-        for (x, y) in self.perm.iter().map(|&i| x[usize::from(i)]).zip(y.iter_mut()) {
+        for (x, y) in perm.iter().map(|&i| x[usize::from(i)]).zip(y.iter_mut()) {
             *y = x;
         }
 
@@ -196,7 +197,25 @@ impl Fft {
         }
     }
 
+    /// Borrow the precomputed bit-reversal permutation table.
+    #[inline]
+    pub(crate) fn perm(&self) -> &[u16] {
+        &self.perm
+    }
+
+    /// Calculate the FFT.
+    pub fn fft(&self, x: &[Complex], y: &mut [Complex]) {
+        let n = x.len();
+        assert_eq!(n, y.len());
+        assert_eq!(n, self.perm.len());
+        Self::fft_with_perm(&self.perm, x, y);
+    }
+
     fn transform(x: &mut [Complex], n: usize) {
+        // [q2 patch] Dispatch FFT sizes >= 32 to MSA when available.
+        if super::q2msa::transform(x, fft_twiddle_factors) {
+            return;
+        }
         fn to_arr(x: &mut [Complex]) -> Option<&mut [Complex; 32]> {
             x.try_into().ok()
         }

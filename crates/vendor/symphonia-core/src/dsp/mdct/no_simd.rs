@@ -76,6 +76,19 @@ impl Imdct {
         // The output length must be 2x the spectrum length.
         assert_eq!(out.len(), 2 * n);
 
+        // [q2 patch] MSA pre-twiddle, FFT, and fused mirror post-twiddle scatter.
+        if crate::dsp::q2msa::imdct(
+            spec,
+            &self.twiddle,
+            &mut self.fft_in,
+            &mut self.fft_out,
+            out,
+            Fft::fft_with_perm,
+            self.fft.perm(),
+        ) {
+            return;
+        }
+
         // Pre-FFT twiddling and packing of the real input signal values into complex signal values.
         for (i, (&w, t)) in self.twiddle.iter().zip(self.fft_in.iter_mut()).enumerate() {
             let even = spec[i * 2];
