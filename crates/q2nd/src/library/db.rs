@@ -322,12 +322,16 @@ impl Db {
     /// Unknown ownership is never silently adopted by a new configured account.
     /// Returns whether ownership changed and the files released by that change.
     pub fn bind_music_server(&self, blocking: &crate::rt::Blocking,id:&str)->rusqlite::Result<(bool,Vec<PathBuf>)> {
+        let previous=self.conn.query_row("SELECT value FROM kv WHERE key='server'",[],|row|row.get::<_,String>(0)).optional()?;
+        if previous.as_deref()==Some(id) {return Ok((false,Vec::new()));}
         self.full_sync(blocking, |conn| {
             let tx=conn.unchecked_transaction()?;
             let previous=tx.query_row("SELECT value FROM kv WHERE key='server'",[],|row|row.get::<_,String>(0)).optional()?;
             let changed=previous.as_deref()!=Some(id);
             let obsolete=if changed {reset_music_data(blocking, &tx)?} else {Vec::new()};
-            tx.execute("INSERT INTO kv VALUES('server',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[id])?;
+            if changed {
+                tx.execute("INSERT INTO kv VALUES('server',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[id])?;
+            }
             tx.commit()?;Ok((changed,obsolete))
         })
     }
@@ -660,6 +664,20 @@ impl Db {
         for body in bodies {
             if let Ok(song) = serde_json::from_str(&body?) {
                 songs.push(song);
+            }
+        }
+        Ok(songs)
+    }
+    pub fn spoken_songs_with_downloads(&self, _blocking: &crate::rt::Blocking) -> rusqlite::Result<Vec<(Song, Option<PathBuf>)>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.song, d.path FROM spoken_catalog AS c LEFT JOIN spoken_downloads AS d ON d.id = c.id ORDER BY c.id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
+        let mut songs = Vec::new();
+        for row in rows {
+            let (body, path) = row?;
+            if let Ok(song) = serde_json::from_str(&body) {
+                songs.push((song, path.map(PathBuf::from)));
             }
         }
         Ok(songs)

@@ -586,12 +586,15 @@ impl Config {
 
     /// The startup fallback is already durable when its private regular file
     /// contains the exact normalized bytes. Repair every other case atomically.
-    fn refresh_snapshot(&self, blocking: &crate::rt::Blocking, path: &Path) -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+    fn refresh_snapshot_with(
+        &self,
+        blocking: &crate::rt::Blocking,
+        path: &Path,
+        private_regular: bool,
+        existing: Option<&[u8]>,
+    ) -> std::io::Result<()> {
         let bytes = self.serialized()?;
-        let private_regular = std::fs::symlink_metadata(path).is_ok_and(|m|
-            m.file_type().is_file() && m.permissions().mode() & 0o7777 == 0o600);
-        if private_regular && std::fs::read(path).is_ok_and(|old| old == bytes) {
+        if private_regular && existing == Some(bytes.as_slice()) {
             return Ok(());
         }
         write_atomic(blocking, path, &bytes)
@@ -773,9 +776,13 @@ impl Paths {
             log_saved_accounts(&config);
             return config;
         };
-        let stored = read_file(blocking, internal).ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| Config::from_toml(&text).ok());
+        use std::os::unix::fs::PermissionsExt;
+        let private_regular = std::fs::symlink_metadata(internal).is_ok_and(|m|
+            m.file_type().is_file() && m.permissions().mode() & 0o7777 == 0o600);
+        let internal_bytes = read_file(blocking, internal).ok();
+        let stored = internal_bytes.as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| Config::from_toml(text).ok());
         let (config, revision) = if self.writable_config {
             self.load_with_card(blocking, stored)
         } else {
@@ -783,7 +790,9 @@ impl Paths {
             (stored.unwrap_or_default(), None)
         };
         crate::record_profile_stage("profile-config-snapshot-begin");
-        if config.refresh_snapshot(blocking, internal).is_err() { log::warn!("Could not save the internal settings"); }
+        if config.refresh_snapshot_with(blocking, internal, private_regular, internal_bytes.as_deref()).is_err() {
+            log::warn!("Could not save the internal settings");
+        }
         crate::record_profile_stage("profile-config-snapshot-returned");
         *self.config_revision.lock().unwrap() = revision;
         log_saved_accounts(&config);

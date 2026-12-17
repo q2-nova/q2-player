@@ -223,7 +223,9 @@ pub(super) fn disable() {
 /// inode, and cannot recreate or reclassify it. Mandatory pstore is elsewhere.
 pub(super) fn discard(_blocking: &Blocking, directory: &Path) -> io::Result<()> {
     disable();
-    for path in paths(_blocking,directory)? { std::fs::remove_file(path)?; }
+    let mut removed = false;
+    for path in paths(_blocking,directory)? { std::fs::remove_file(path)?; removed = true; }
+    if !removed { return Ok(()); }
     match File::open(directory) {
         Ok(file) => file.sync_all(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

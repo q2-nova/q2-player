@@ -553,14 +553,16 @@ fn main() {
     };
     let (lib, prefetch_rx) = {
         let tx = Mutex::new(tx.clone());
-        library::Library::create(
+        library::Library::create_with_dirs_ready(
             paths.clone(),
             &config,
             Arc::new(move |ev| {
                 let _ = tx.lock().unwrap().send(UiMsg::Lib(ev));
             }),
+            true,
         )
     };
+    let saved_queue = lib.saved_queue_async();
     log_startup("library ready");
     let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
     let real_network = args.mode == Mode::Mainline;
@@ -627,7 +629,7 @@ fn main() {
     let mut app = App::new(lib.clone(), player.clone(), config, paths, net, tailscale, fonts, tx.clone());
     app.hardware = platform.hardware();
     app.bluetooth = bluetooth;
-    ui_runtime.block_on(app.restore_queue());
+    app.apply_saved_queue(ui_runtime.block_on(saved_queue));
     log_startup("UI ready");
     // Only announce readiness after a full frame can be rendered. The card
     // launcher uses this PID to confirm a candidate binary or roll it back.

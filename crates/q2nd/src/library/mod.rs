@@ -747,11 +747,18 @@ impl Library {
     /// exercise one real owner without unrelated resident workers retaining it.
     pub(crate) fn create(paths: Paths, config: &Config, notify: Arc<dyn Fn(LibEvent) + Send + Sync>)
         -> (Arc<Library>, tokio::sync::watch::Receiver<Option<Vec<Song>>>) {
+        Self::create_with_dirs_ready(paths, config, notify, false)
+    }
+
+    pub(crate) fn create_with_dirs_ready(paths: Paths, config: &Config, notify: Arc<dyn Fn(LibEvent) + Send + Sync>, dirs_ready: bool)
+        -> (Arc<Library>, tokio::sync::watch::Receiver<Option<Vec<Song>>>) {
         assert!(crate::rt::may_wait_for_tasks(), "library construction belongs to ordinary startup");
         let blocking = &crate::rt::Blocking::dedicated_thread();
         crate::record_profile_stage("profile-library-paths-begin");
-        if let Err(e) = paths.create_all(blocking) {
-            log::error!("{}: {e}", paths.root.display());
+        if !dirs_ready {
+            if let Err(e) = paths.create_all(blocking) {
+                log::error!("{}: {e}", paths.root.display());
+            }
         }
         crate::record_profile_stage("profile-library-paths-returned");
         let db = if paths.ephemeral_media { Db::temporary(blocking) } else { Db::open(blocking, &paths.database()).unwrap_or_else(|e| {

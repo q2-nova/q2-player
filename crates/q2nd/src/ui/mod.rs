@@ -2255,13 +2255,19 @@ impl App {
         self.dirty = true;
     }
 
-    /// Restores the last session's queue, paused.
-    pub async fn restore_queue(&mut self) {
-        if let Some((songs, index, position_ms)) = self.lib.saved_queue_async().await {
+    /// Applies an already-loaded last-session queue, paused.
+    pub fn apply_saved_queue(&mut self, saved: Option<(Vec<subsonic::Song>, usize, u64)>) {
+        if let Some((songs, index, position_ms)) = saved {
             if !songs.is_empty() {
                 self.player.send(Cmd::Restore { songs: std::sync::Arc::new(songs), index, position_ms });
             }
         }
+    }
+
+    /// Restores the last session's queue, paused.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn restore_queue(&mut self) {
+        self.apply_saved_queue(self.lib.saved_queue_async().await);
     }
 }
 

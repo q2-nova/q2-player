@@ -146,10 +146,9 @@ pub fn epoch_ms() -> u64 {
 
 type Inventory = Vec<(Song, Result<Option<std::path::PathBuf>, ()>)>;
 fn spoken_inventory(blocking: &crate::rt::Blocking, db: &mut super::db::Db) -> Result<Inventory, String> {
-    let songs = db.spoken_songs(blocking).map_err(|_| "Unable to read downloaded audiobooks".to_string())?;
-    Ok(songs.into_iter().filter(|song| song.spoken.as_ref().is_some_and(|book| matches!(book.source, SpokenSource::Audiobookshelf { .. }))).map(|song| {
-        let path = db.spoken_download(blocking, &song.id).map_err(|_| ());
-        (song, path)
+    let songs = db.spoken_songs_with_downloads(blocking).map_err(|_| "Unable to read downloaded audiobooks".to_string())?;
+    Ok(songs.into_iter().filter(|(song, _)| song.spoken.as_ref().is_some_and(|book| matches!(book.source, SpokenSource::Audiobookshelf { .. }))).map(|(song, path)| {
+        (song, Ok(path))
     }).collect())
 }
 pub(super) fn stored_queue(blocking: &crate::rt::Blocking, db: &mut super::db::Db, logical: &str) -> Result<Vec<Song>, String> {

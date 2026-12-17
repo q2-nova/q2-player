@@ -288,6 +288,7 @@ fn discard_optional(blocking: &Blocking, directory: &Path) -> io::Result<()> {
     };
     if !metadata.is_dir() || metadata.file_type().is_symlink() { return Err(io::Error::other("invalid telemetry outbox")); }
     let _ = blocking;
+    let mut removed = false;
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -295,9 +296,13 @@ fn discard_optional(blocking: &Blocking, directory: &Path) -> io::Result<()> {
         if report_name(&name) || name.strip_suffix(".pending").is_some_and(|id|report_name(&format!("{id}.json"))) {
             if !entry.file_type()?.is_file() { return Err(io::Error::other("nonregular optional report")); }
             std::fs::remove_file(entry.path())?;
+            removed = true;
         }
     }
-    std::fs::File::open(directory)?.sync_all()
+    if removed {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Apply an effective configuration at startup or an acknowledged test boundary.
