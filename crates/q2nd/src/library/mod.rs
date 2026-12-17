@@ -1850,14 +1850,14 @@ impl Library {
                     () = tokio::time::sleep(wait) => false,
                 };
                 let mut urgent = match weak.upgrade() {
-                    Some(lib) => (lib.probe_now.swap(false, Ordering::Relaxed) | lib.sync_urgent.swap(false, Ordering::Relaxed)),
+                    Some(lib) => lib.probe_now.swap(false, Ordering::Relaxed) | lib.sync_urgent.swap(false, Ordering::Relaxed),
                     None => return,
                 };
                 // Coalesce bursts (skipping through songs) as the fixed
                 // ten-second loop did; a network-up probe goes now.
                 if kicked && !urgent {
                     let Some(now) = sync_wait::coalesce(&wake, || {
-                        weak.upgrade().map(|lib| (lib.probe_now.swap(false, Ordering::Relaxed) | lib.sync_urgent.swap(false, Ordering::Relaxed)))
+                        weak.upgrade().map(|lib| lib.probe_now.swap(false, Ordering::Relaxed) | lib.sync_urgent.swap(false, Ordering::Relaxed))
                     }).await else { return };
                     urgent = now;
                 }
