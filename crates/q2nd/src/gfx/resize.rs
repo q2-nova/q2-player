@@ -77,28 +77,26 @@ pub(crate) fn square_rgb(pixels: &[u8], stride: usize, channels: usize, x0: usiz
     if last > pixels.len() || (x0 + side_us) * channels > stride {
         return None;
     }
-    // Vertical: `size` rows of `side` RGB floats. Rows are padded to a
-    // multiple of four floats so a vector row never spills into the next.
+    let tap_table = taps(side, size);
+    // Stream one vertical output row at a time so the working f32 row buffer
+    // stays resident in L1D instead of spilling a full `size` x `side` f32
+    // intermediate (`~3.8 MiB` at 1000->320) out of cache.
     let row_floats = (side_us * 3 + 3) & !3;
-    let mut tmp = vec![0.0f32; row_floats * size_us];
-    for (outy, t) in taps(side, size).iter().enumerate() {
-        let acc = &mut tmp[outy * row_floats..outy * row_floats + side_us * 3];
-        for (i, &w) in t.weights.iter().enumerate() {
-            let at = (y0 + t.left + i) * stride + x0 * channels;
+    let active = side_us * 3;
+    let mut row_buf = vec![0.0f32; row_floats];
+    let mut out = vec![0u8; size_us * size_us * 3];
+    for (outy, ty) in tap_table.iter().enumerate() {
+        let acc = &mut row_buf[..active];
+        acc.fill(0.0);
+        for (i, &w) in ty.weights.iter().enumerate() {
+            let at = (y0 + ty.left + i) * stride + x0 * channels;
             let row = &pixels[at..at + side_us * channels];
             accumulate_row(acc, row, channels, w);
         }
-    }
-    // Horizontal, then clamp and round to bytes.
-    let columns = taps(side, size);
-    let mut out = vec![0u8; size_us * size_us * 3];
-    for y in 0..size_us {
-        let row = &tmp[y * row_floats..y * row_floats + side_us * 3];
-        let dst = &mut out[y * size_us * 3..(y + 1) * size_us * 3];
-        for (outx, t) in columns.iter().enumerate() {
+        let dst = &mut out[outy * size_us * 3..(outy + 1) * size_us * 3];
+        for (outx, tx) in tap_table.iter().enumerate() {
             let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
-            for (i, &w) in t.weights.iter().enumerate() {
-                let p = &row[(t.left + i) * 3..(t.left + i) * 3 + 3];
+            for (p, &w) in acc[tx.left * 3..].chunks_exact(3).zip(&tx.weights) {
                 r += p[0] * w;
                 g += p[1] * w;
                 b += p[2] * w;
@@ -111,22 +109,22 @@ pub(crate) fn square_rgb(pixels: &[u8], stride: usize, channels: usize, x0: usiz
     Some(out)
 }
 
-/// `NumCast::from(FloatNearest(clamp(t, 0.0, 255.0)))` for `u8`.
-#[inline]
+/// `NumCast::from(FloatNearest(clamp(t, 0.0, 255.0)))` for `u8` without libm `roundf`.
+#[inline(always)]
 fn byte(t: f32) -> u8 {
-    let t = if t < 0.0 { 0.0 } else if t > 255.0 { 255.0 } else { t };
-    t.round() as u8
+    if !(t >= 0.5) { 0 } else if t >= 254.5 { 255 } else { (t as f64 + 0.5) as u8 }
 }
 
 /// `acc[k] += f32(row byte) * w` for the colour bytes of one source row.
 fn accumulate_row(acc: &mut [f32], row: &[u8], channels: usize, w: f32) {
-    let done = if channels == 3 { crate::resize_msa::accumulate_rgb(acc, row, w) } else { 0 };
     if channels == 3 {
+        let done = crate::resize_msa::accumulate_rgb(acc, row, w);
         for (a, &v) in acc[done..].iter_mut().zip(&row[done..]) {
             *a += BYTE_F32[v as usize] * w;
         }
     } else {
-        for (a, p) in acc.chunks_exact_mut(3).zip(row.chunks_exact(4)) {
+        let (acc_done, row_done) = crate::resize_msa::accumulate_rgba(acc, row, w);
+        for (a, p) in acc[acc_done..].chunks_exact_mut(3).zip(row[row_done..].chunks_exact(4)) {
             a[0] += BYTE_F32[p[0] as usize] * w;
             a[1] += BYTE_F32[p[1] as usize] * w;
             a[2] += BYTE_F32[p[2] as usize] * w;
@@ -136,7 +134,33 @@ fn accumulate_row(acc: &mut [f32], row: &[u8], channels: usize, w: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::square_rgb;
+    use super::{byte, square_rgb};
+
+    fn reference_byte(t: f32) -> u8 {
+        let t = if t < 0.0 { 0.0 } else if t > 255.0 { 255.0 } else { t };
+        t.round() as u8
+    }
+
+    #[test]
+    fn byte_matches_clamp_round_for_all_f32() {
+        for bits in 0x3f00_0000u32..=0x4380_0000u32 {
+            let t = f32::from_bits(bits);
+            assert_eq!(byte(t), reference_byte(t), "bits={bits:#x} t={t}");
+        }
+        for exp_bits in 0x0000_0000u32..0x3f00_0000u32 {
+            if (exp_bits & 0x007f_ffff) < 4 || (exp_bits & 0x007f_ffff) > 0x007f_fffc {
+                let t = f32::from_bits(exp_bits);
+                assert_eq!(byte(t), reference_byte(t));
+            }
+        }
+        for special in [
+            -0.0f32, 0.0, -0.5, -1.0, -255.0, f32::NEG_INFINITY, f32::INFINITY, f32::NAN,
+            f32::from_bits(0x3eff_ffff), f32::from_bits(0x3f00_0000), f32::from_bits(0x3f00_0001),
+            f32::from_bits(0x437e_ffff), f32::from_bits(0x437f_0000), 255.0, 255.5, 1000.0,
+        ] {
+            assert_eq!(byte(special), reference_byte(special), "special={special:?}");
+        }
+    }
 
     fn reference(pixels: &[u8], w: u32, h: u32, channels: usize, side: u32, size: u32) -> Vec<u8> {
         let (x0, y0) = ((w - side) / 2, (h - side) / 2);
