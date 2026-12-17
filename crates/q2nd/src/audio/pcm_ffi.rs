@@ -222,14 +222,14 @@ impl<'a> Handle<'a> {
 
     /// The Q2's DMA periods are 512 frames (11.6 ms), and a blocking write
     /// returned whenever one period was free: about 48 player wakeups a
-    /// second. Waking only once a quarter of the buffer is free decodes
-    /// several packets per wakeup and still keeps three quarters queued.
+    /// second. Waking once half of the buffer is free decodes a larger batch
+    /// per wakeup while still keeping half the ring (about 400 ms) queued.
     pub(super) fn batch_writes(&self, blocking: &crate::rt::Blocking) -> Result<(), String> {
         let api = self.api;
         let (mut buffer, mut period): (c_ulong, c_ulong) = (0, 0);
         let r = unsafe { (api.get_params)(self.pcm, &mut buffer, &mut period) };
         if r < 0 { return Err(err(blocking, api, r)); }
-        let avail = buffer / 4;
+        let avail = buffer / 2;
         if avail <= period { return Ok(()); }
         let mut sw: *mut c_void = std::ptr::null_mut();
         let r = unsafe { (api.sw_params_malloc)(&mut sw) };

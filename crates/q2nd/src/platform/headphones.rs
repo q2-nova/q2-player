@@ -5,7 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 pub struct Headphones {
-    _library: Library,
+    _library: Option<Library>,
     open: unsafe extern "C" fn(c_int, c_int) -> c_int,
     state: unsafe extern "C" fn(c_int) -> c_int,
     fd: Option<OwnedFd>,
@@ -14,10 +14,10 @@ pub struct Headphones {
 
 impl Headphones {
     pub fn open() -> Result<Self, String> {
-        let library = unsafe { Library::new("libq2platform.so") }.map_err(|e| e.to_string())?;
+        let library = super::platform_library()?;
         let open = *unsafe { library.get(b"q2_input_open\0") }.map_err(|e| e.to_string())?;
         let state = *unsafe { library.get(b"q2_headphones_state\0") }.map_err(|e| e.to_string())?;
-        Ok(Self { _library: library, open, state, fd: None, retry: Instant::now() })
+        Ok(Self { _library: None, open, state, fd: None, retry: Instant::now() })
     }
 
     fn get(&mut self, _blocking: &crate::rt::Blocking) -> Option<bool> {
@@ -135,7 +135,7 @@ mod tests {
         let mut release = Release(Some(release));
         *PROBE.lock().unwrap() = Some(Probe { values: [0, 1, -1, 0].into(), hold: Some((entered, wait)), ..Default::default() });
         let mut owner = Owner::new(Headphones {
-            _library: libloading::os::unix::Library::this().into(), open, state, fd: None, retry: Instant::now(),
+            _library: Some(libloading::os::unix::Library::this().into()), open, state, fd: None, retry: Instant::now(),
         });
         let ui = crate::rt::Ui::new().unwrap();
         ui.block_on(async {

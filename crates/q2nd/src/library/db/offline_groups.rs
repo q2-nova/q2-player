@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS collection_members (
     logical TEXT NOT NULL, item TEXT NOT NULL, title TEXT NOT NULL, admitted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(namespace,library,collection,logical));
 CREATE INDEX IF NOT EXISTS collection_waiting ON collection_members(namespace,admitted);
+CREATE INDEX IF NOT EXISTS collection_members_logical ON collection_members(logical);
 ";
 
 impl Db {

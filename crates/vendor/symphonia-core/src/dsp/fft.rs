@@ -12,59 +12,60 @@
 
 use std::convert::TryInto;
 use std::f32;
-
-use lazy_static::lazy_static;
+use std::sync::OnceLock;
 
 use super::complex::Complex;
 
+// [q2 patch] Allocate twiddle tables lazily on the heap instead of reserving
+// 511 KiB in static .bss/.data for unused large transform sizes.
 macro_rules! fft_twiddle_table {
-    ($bi:expr, $name:ident) => {
-        lazy_static! {
-            static ref $name: [Complex; (1 << $bi) >> 1] = {
+    ($bi:expr, $fn_name:ident) => {
+        fn $fn_name() -> &'static [Complex] {
+            static TABLE: OnceLock<Box<[Complex]>> = OnceLock::new();
+            TABLE.get_or_init(|| {
                 const N: usize = 1 << $bi;
 
-                let mut table = [Default::default(); N >> 1];
-
+                let mut table = Vec::with_capacity(N >> 1);
                 let theta = std::f64::consts::PI / (N >> 1) as f64;
 
-                for (k, t) in table.iter_mut().enumerate() {
+                for k in 0..(N >> 1) {
                     let angle = theta * k as f64;
-                    *t = Complex::new(angle.cos() as f32, -angle.sin() as f32);
+                    table.push(Complex::new(angle.cos() as f32, -angle.sin() as f32));
                 }
 
-                table
-            };
+                table.into_boxed_slice()
+            })
         }
     };
 }
 
-fft_twiddle_table!(6, FFT_TWIDDLE_TABLE_64);
-fft_twiddle_table!(7, FFT_TWIDDLE_TABLE_128);
-fft_twiddle_table!(8, FFT_TWIDDLE_TABLE_256);
-fft_twiddle_table!(9, FFT_TWIDDLE_TABLE_512);
-fft_twiddle_table!(10, FFT_TWIDDLE_TABLE_1024);
-fft_twiddle_table!(11, FFT_TWIDDLE_TABLE_2048);
-fft_twiddle_table!(12, FFT_TWIDDLE_TABLE_4096);
-fft_twiddle_table!(13, FFT_TWIDDLE_TABLE_8192);
-fft_twiddle_table!(14, FFT_TWIDDLE_TABLE_16384);
-fft_twiddle_table!(15, FFT_TWIDDLE_TABLE_32768);
-fft_twiddle_table!(16, FFT_TWIDDLE_TABLE_65536);
+fft_twiddle_table!(6, fft_twiddle_table_64);
+fft_twiddle_table!(7, fft_twiddle_table_128);
+fft_twiddle_table!(8, fft_twiddle_table_256);
+fft_twiddle_table!(9, fft_twiddle_table_512);
+fft_twiddle_table!(10, fft_twiddle_table_1024);
+fft_twiddle_table!(11, fft_twiddle_table_2048);
+fft_twiddle_table!(12, fft_twiddle_table_4096);
+fft_twiddle_table!(13, fft_twiddle_table_8192);
+fft_twiddle_table!(14, fft_twiddle_table_16384);
+fft_twiddle_table!(15, fft_twiddle_table_32768);
+fft_twiddle_table!(16, fft_twiddle_table_65536);
 
 /// Get the twiddle factors for a FFT of size `n`.
 fn fft_twiddle_factors(n: usize) -> &'static [Complex] {
     // FFT sizes <= 32 use unrolled FFT implementations with hard-coded twiddle factors.
     match n {
-        64 => FFT_TWIDDLE_TABLE_64.as_ref(),
-        128 => FFT_TWIDDLE_TABLE_128.as_ref(),
-        256 => FFT_TWIDDLE_TABLE_256.as_ref(),
-        512 => FFT_TWIDDLE_TABLE_512.as_ref(),
-        1024 => FFT_TWIDDLE_TABLE_1024.as_ref(),
-        2048 => FFT_TWIDDLE_TABLE_2048.as_ref(),
-        4096 => FFT_TWIDDLE_TABLE_4096.as_ref(),
-        8192 => FFT_TWIDDLE_TABLE_8192.as_ref(),
-        16384 => FFT_TWIDDLE_TABLE_16384.as_ref(),
-        32768 => FFT_TWIDDLE_TABLE_32768.as_ref(),
-        65536 => FFT_TWIDDLE_TABLE_65536.as_ref(),
+        64 => fft_twiddle_table_64(),
+        128 => fft_twiddle_table_128(),
+        256 => fft_twiddle_table_256(),
+        512 => fft_twiddle_table_512(),
+        1024 => fft_twiddle_table_1024(),
+        2048 => fft_twiddle_table_2048(),
+        4096 => fft_twiddle_table_4096(),
+        8192 => fft_twiddle_table_8192(),
+        16384 => fft_twiddle_table_16384(),
+        32768 => fft_twiddle_table_32768(),
+        65536 => fft_twiddle_table_65536(),
         _ => panic!("fft size too large"),
     }
 }

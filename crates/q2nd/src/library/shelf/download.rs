@@ -60,9 +60,19 @@ async fn test_after_clear(queue:&Queue) {
 pub(super) fn start(lib:&Arc<Library>) {
     let weak=Arc::downgrade(lib);
     let queue=lib.shelf.read().unwrap().queue.clone();
+    queue.wake.notify_one();
     crate::rt::io().spawn(async move {
+        let mut retry_delay = false;
         loop {
-            tokio::select! { ()=queue.wake.notified()=>{}, ()=tokio::time::sleep(std::time::Duration::from_secs(15))=>{} }
+            if retry_delay {
+                tokio::select! {
+                    () = queue.wake.notified() => {},
+                    () = tokio::time::sleep(std::time::Duration::from_secs(15)) => {},
+                }
+                retry_delay = false;
+            } else {
+                queue.wake.notified().await;
+            }
             let Some(lib)=weak.upgrade() else {break};
             if lib.offline_mode() || lib.radio_dozing() || lib.downloads.is_paused() {continue;}
             // Configuration may hold the shelf lock while acquiring the file
@@ -83,8 +93,18 @@ pub(super) fn start(lib:&Arc<Library>) {
                 let allow_auto = allow_auto && !db.manual_download_waiting(&account).unwrap_or(true);
                 db.next_eligible_spoken(blocking, &account, allow_auto).map_err(super::fail)
             }).await;
-            let Ok(Some((ticket,logical,item,episode,title,automatic)))=next else {drop(gate);continue};
-            let Some(intent)=registry.claim(logical.clone()) else {drop(gate);continue};
+            let Ok(Some((ticket,logical,item,episode,title,automatic)))=next else {
+                if next.is_err() && !lib.offline_mode() && !lib.radio_dozing() && !lib.downloads.is_paused() {
+                    retry_delay = true;
+                }
+                drop(gate);
+                continue;
+            };
+            let Some(intent)=registry.claim(logical.clone()) else {
+                drop(gate);
+                retry_delay = true;
+                continue;
+            };
             let request=SpokenDownload {intent,item,episode,configuration:generation.clone(),namespace,ticket:Some(ticket),automatic};
             drop(gate);
             let progress=Progress::new();
@@ -106,6 +126,8 @@ pub(super) fn start(lib:&Arc<Library>) {
                 let error=result.err();
                 let _=lib.db_run(move |blocking,db|db.finish_spoken_queue(blocking,ticket,error.as_deref())).await;
                 queue.wake.notify_one();
+            } else if !lib.offline_mode() && !lib.radio_dozing() && !lib.downloads.is_paused() {
+                retry_delay = true;
             }
             lib.notify(crate::library::LibEvent::Downloads);
         }

@@ -14,11 +14,12 @@ mod generated;
 pub(super) mod mix_space;
 
 /// Bump whenever any DDL statement in `SCHEMA` or submodule schemas changes.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS spoken_download_queue (ticket INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL, logical TEXT NOT NULL UNIQUE, item TEXT NOT NULL, episode TEXT, title TEXT NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS spoken_downloads (id TEXT PRIMARY KEY, logical TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS spoken_downloads_logical ON spoken_downloads(logical);
 CREATE TABLE IF NOT EXISTS offline_art (key TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL CHECK(size >= 0));
 CREATE TABLE IF NOT EXISTS offline_art_refs (kind TEXT NOT NULL, owner TEXT NOT NULL, art TEXT NOT NULL, PRIMARY KEY(kind, owner));
 CREATE INDEX IF NOT EXISTS offline_art_owners ON offline_art_refs(art);
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS responses (
 CREATE TABLE IF NOT EXISTS song_cache (
     song_id TEXT NOT NULL, variant TEXT NOT NULL, path TEXT NOT NULL,
     size INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (song_id, variant));
+CREATE INDEX IF NOT EXISTS song_cache_used ON song_cache(used);
 CREATE TABLE IF NOT EXISTS offline_songs (
     song_id TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, song TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cached_song_meta (song_id TEXT PRIMARY KEY, song TEXT NOT NULL);
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS offline_sets (
     cover_art TEXT, songs TEXT NOT NULL, added INTEGER NOT NULL, PRIMARY KEY (kind, id));
 CREATE TABLE IF NOT EXISTS download_queue (
     song_id TEXT PRIMARY KEY, song TEXT NOT NULL, queued INTEGER NOT NULL, error TEXT);
+CREATE INDEX IF NOT EXISTS download_queue_pending ON download_queue(queued) WHERE error IS NULL;
 CREATE TABLE IF NOT EXISTS direct_listens (
     id INTEGER PRIMARY KEY, account BLOB NOT NULL, station TEXT, artist TEXT NOT NULL,
     title TEXT NOT NULL, started INTEGER NOT NULL, payload TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0);
@@ -374,6 +377,8 @@ impl Db {
         // WAL and spares the card a flush per write.
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "journal_size_limit", 1_048_576_i64)?;
         conn.pragma_update(None, "cache_size", -cache_kib())?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA_VERSION {
@@ -654,6 +659,19 @@ impl Db {
             pending.push((song, position));
         }
         Ok(pending)
+    }
+    pub fn spoken_songs_for_logical(&self, _blocking: &crate::rt::Blocking, logical: &str) -> rusqlite::Result<Vec<Song>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT song FROM spoken_catalog WHERE logical = ?1 ORDER BY id")?;
+        let bodies = st.query_map([logical], |r| r.get::<_, String>(0))?;
+        let mut songs = Vec::new();
+        for body in bodies {
+            if let Ok(song) = serde_json::from_str(&body?) {
+                songs.push(song);
+            }
+        }
+        Ok(songs)
     }
     pub fn spoken_songs(&self, _blocking: &crate::rt::Blocking) -> rusqlite::Result<Vec<Song>> {
         let mut st = self
@@ -1045,20 +1063,20 @@ impl Db {
 
     /// A cached copy of a song, any of `variants` (first preferred).
     pub fn cached_song(&self, _blocking: &crate::rt::Blocking, song_id: &str, variants: &[&str]) -> Option<(String, PathBuf)> {
+        let mut query = self.conn.prepare_cached("SELECT path, used FROM song_cache WHERE song_id = ?1 AND variant = ?2").ok()?;
         for v in variants {
-            let hit: Option<String> = self
-                .conn
-                .query_row("SELECT path FROM song_cache WHERE song_id = ?1 AND variant = ?2", params![song_id, v], |r| {
-                    r.get(0)
-                })
+            let hit: Option<(String, i64)> = query
+                .query_row(params![song_id, v], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()
                 .ok()
                 .flatten();
-            if let Some(p) = hit {
-                let _ = self.conn.execute(
-                    "UPDATE song_cache SET used = ?3 WHERE song_id = ?1 AND variant = ?2",
-                    params![song_id, v, now()],
-                );
+            if let Some((p, used)) = hit {
+                let ts = now();
+                if used > ts || ts.saturating_sub(used) >= 3600 {
+                    if let Ok(mut update) = self.conn.prepare_cached("UPDATE song_cache SET used = ?3 WHERE song_id = ?1 AND variant = ?2") {
+                        let _ = update.execute(params![song_id, v, ts]);
+                    }
+                }
                 return Some((v.to_string(), PathBuf::from(p)));
             }
         }
@@ -1108,6 +1126,17 @@ impl Db {
     }
     pub(super) fn forget_cached_song_checked(&self, _blocking: &crate::rt::Blocking, song_id: &str, variant: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM song_cache WHERE song_id = ?1 AND variant = ?2", params![song_id, variant]).map(|_| ())
+    }
+
+    pub(super) fn forget_cached_songs_checked(&mut self, _blocking: &crate::rt::Blocking, keys: &[(String, String)]) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached("DELETE FROM song_cache WHERE song_id = ?1 AND variant = ?2")?;
+            for (song_id, variant) in keys {
+                stmt.execute(params![song_id, variant])?;
+            }
+        }
+        tx.commit()
     }
 
     pub(super) fn cached_song_paths(&self, _blocking: &crate::rt::Blocking, id: &str) -> rusqlite::Result<Vec<PathBuf>> {
@@ -1163,10 +1192,12 @@ impl Db {
     }
 
     pub fn offline_songs(&self, _blocking: &crate::rt::Blocking, ids: &[String]) -> Vec<Song> {
+        let Ok(mut stmt) = self.conn.prepare_cached("SELECT song FROM offline_songs WHERE song_id = ?1") else {
+            return Vec::new();
+        };
         ids.iter()
             .filter_map(|id| {
-                self.conn
-                    .query_row("SELECT song FROM offline_songs WHERE song_id = ?1", [id], |r| r.get::<_, String>(0))
+                stmt.query_row([id], |r| r.get::<_, String>(0))
                     .optional()
                     .ok()
                     .flatten()
@@ -1325,8 +1356,24 @@ impl Db {
         self.offline_set_rows(blocking)?.into_iter().collect()
     }
 
-    pub fn offline_set(&self, blocking: &crate::rt::Blocking, kind: &str, id: &str) -> Option<OfflineSet> {
-        self.offline_sets(blocking).into_iter().find(|s| s.kind == kind && s.id == id)
+    pub fn offline_set(&self, _blocking: &crate::rt::Blocking, kind: &str, id: &str) -> Option<OfflineSet> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT kind, id, name, artist, cover_art, songs FROM offline_sets WHERE kind = ?1 AND id = ?2")
+            .ok()?;
+        st.query_row(params![kind, id], |r| {
+            Ok(OfflineSet {
+                kind: r.get(0)?,
+                id: r.get(1)?,
+                name: r.get(2)?,
+                artist: r.get(3)?,
+                cover_art: r.get(4)?,
+                song_ids: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+            })
+        })
+        .optional()
+        .ok()
+        .flatten()
     }
 
     /// Legacy fixture-only removal. Production uses the checked FULL-sync
@@ -1366,9 +1413,9 @@ impl Db {
                 tx.execute("DELETE FROM auto_downloads WHERE kind='music'", [])?;
             }
             tx.execute("DELETE FROM offline_sets WHERE kind=?1 AND id=?2",params![kind,id])?;
-            tx.execute("DELETE FROM download_queue WHERE NOT EXISTS (SELECT 1 FROM offline_sets,json_each(offline_sets.songs) WHERE json_each.value=download_queue.song_id)",[])?;
+            tx.execute("WITH kept(song_id) AS (SELECT DISTINCT json_each.value FROM offline_sets,json_each(offline_sets.songs) WHERE json_each.value IS NOT NULL) DELETE FROM download_queue WHERE song_id NOT IN (SELECT song_id FROM kept)",[])?;
             let removed={
-                let mut query=tx.prepare("DELETE FROM offline_songs WHERE NOT EXISTS (SELECT 1 FROM offline_sets,json_each(offline_sets.songs) WHERE json_each.value=offline_songs.song_id) RETURNING song_id,path")?;
+                let mut query=tx.prepare("WITH kept(song_id) AS (SELECT DISTINCT json_each.value FROM offline_sets,json_each(offline_sets.songs) WHERE json_each.value IS NOT NULL) DELETE FROM offline_songs WHERE song_id NOT IN (SELECT song_id FROM kept) RETURNING song_id,path")?;
                 query.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut obsolete=Vec::new();
@@ -1420,11 +1467,10 @@ impl Db {
     }
 
     pub fn download_counts(&self, _blocking: &crate::rt::Blocking) -> (usize, usize) {
-        let q = |sql| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize;
-        (
-            q("SELECT COUNT(*) FROM download_queue WHERE error IS NULL"),
-            q("SELECT COUNT(*) FROM download_queue WHERE error IS NOT NULL"),
-        )
+        self.conn
+            .prepare_cached("SELECT COALESCE(SUM(CASE WHEN error IS NULL THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END), 0) FROM download_queue")
+            .and_then(|mut st| st.query_row([], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize))))
+            .unwrap_or((0, 0))
     }
 
     pub fn retry_failed_downloads(&self, _blocking: &crate::rt::Blocking) {

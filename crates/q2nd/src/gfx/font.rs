@@ -79,9 +79,54 @@ struct Glyph {
     mask: Vec<u8>,
 }
 
+#[derive(Default)]
+struct FxHasher(usize);
+
+impl FxHasher {
+    #[cfg(target_pointer_width = "64")]
+    const K: usize = 0x517cc1b727220a95;
+    #[cfg(target_pointer_width = "32")]
+    const K: usize = 0x9e3779b9;
+
+    #[inline]
+    fn add(&mut self, word: usize) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= std::mem::size_of::<usize>() {
+            let (chunk, rest) = bytes.split_at(std::mem::size_of::<usize>());
+            self.add(usize::from_ne_bytes(chunk.try_into().unwrap()));
+            bytes = rest;
+        }
+        if !bytes.is_empty() {
+            let mut tail = 0usize;
+            for &b in bytes {
+                tail = (tail << 8) | b as usize;
+            }
+            self.add(tail);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) { self.add(i as usize); }
+    #[inline]
+    fn write_u16(&mut self, i: u16) { self.add(i as usize); }
+    #[inline]
+    fn write_u32(&mut self, i: u32) { self.add(i as usize); }
+    #[inline]
+    fn write_usize(&mut self, i: usize) { self.add(i); }
+    #[inline]
+    fn finish(&self) -> u64 { self.0 as u64 }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+
 struct Layout {
     width: i32,
-    glyphs: Vec<(f32, (usize,u16))>,
+    glyphs: Vec<(i32, usize, u16)>,
     /// UTF-8 prefix boundaries and their rounded advance, for clipping.
     ends: Vec<(usize, i32)>,
 }
@@ -93,10 +138,10 @@ pub struct Fonts {
     /// Eagerly expanding stock's 9.4 MB CJK font exceeded the Q2's RAM.
     /// Mapped from their files (`resident::map_file`): file cache, not heap.
     fallbacks: Vec<FontRef<'static>>,
-    cache: HashMap<(usize, u16, u16), Glyph>,
+    cache: FastMap<(usize, u16, u16), Glyph>,
     glyph_order: VecDeque<(usize, u16, u16)>,
-    ids: HashMap<(char, Weight), (usize, u16)>,
-    layouts: HashMap<(u16,Weight),HashMap<String,std::sync::Arc<Layout>>>,
+    ids: FastMap<(char, Weight), (usize, u16)>,
+    layouts: FastMap<(u16, Weight), FastMap<String, std::sync::Arc<Layout>>>,
     layout_order: VecDeque<(u16,Weight,String)>,
     /// Headless scripts only: every string drawn while set.
     capture: Option<Vec<String>>,
@@ -112,7 +157,16 @@ impl Fonts {
     }
 
     fn from_fonts(fonts: Vec<FontVec>) -> Self {
-        Fonts { fonts, fallbacks: Vec::new(), cache: HashMap::new(), glyph_order: VecDeque::new(), ids: HashMap::new(), layouts: HashMap::new(), layout_order: VecDeque::new(), capture: None }
+        Fonts {
+            fonts,
+            fallbacks: Vec::new(),
+            cache: FastMap::default(),
+            glyph_order: VecDeque::new(),
+            ids: FastMap::default(),
+            layouts: FastMap::default(),
+            layout_order: VecDeque::new(),
+            capture: None,
+        }
     }
 
     /// Load mandatory primary fonts and optional fallbacks on the finite owner.
@@ -235,7 +289,7 @@ impl Fonts {
         let mut ends=Vec::with_capacity(text.len().min(256));
         let mut boundaries=text.char_indices().map(|(i,c)| i+c.len_utf8());
         let width=self.layout(text,size,weight,|fonts,x,key| {
-            glyphs.push((x,key));
+            glyphs.push((x.round() as i32, key.0, key.1));
             ends.push((boundaries.next().unwrap(), (x+fonts.advance(key.0,key.1,size)).ceil() as i32));
         }).ceil() as i32;
         let shaped=std::sync::Arc::new(Layout { width,glyphs,ends });
@@ -261,10 +315,10 @@ impl Fonts {
         if let Some(capture) = &mut self.capture { if !text.is_empty() { capture.push(text.to_owned()); } }
         let baseline = y + self.ascent(size);
         let layout=self.shaped(text,size,weight);
-        for &(gx,(font,idx)) in &layout.glyphs {
+        for &(gx, font, idx) in &layout.glyphs {
             let g = self.glyph(font, idx, size);
             if g.width > 0 {
-                let px = x + (gx.round() as i32) + g.xmin;
+                let px = x + gx + g.xmin;
                 let py = baseline - g.height as i32 - g.ymin;
                 c.draw_mask_rows(&g.mask, g.stride, true, g.width, g.height, px, py, color);
             }

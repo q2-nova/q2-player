@@ -128,10 +128,16 @@ impl Image {
 
     /// Cache a small, normalized PNG, never a provider's full-size original.
     pub fn png(&self) -> Option<Vec<u8>> {
-        let image = ::image::RgbImage::from_raw(self.width, self.height, self.rgb_bytes())?;
-        let mut output = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut output, ::image::ImageFormat::Png).ok()?;
-        Some(output.into_inner())
+        use ::image::ImageEncoder;
+        use ::image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        let rgb = self.rgb_bytes();
+        if rgb.len() != (self.width as usize).checked_mul(self.height as usize)?.checked_mul(3)? {
+            return None;
+        }
+        let mut output = Vec::new();
+        let encoder = PngEncoder::new_with_quality(&mut output, CompressionType::Fast, FilterType::Sub);
+        encoder.write_image(&rgb, self.width, self.height, ::image::ExtendedColorType::Rgb8).ok()?;
+        Some(output)
     }
 
     pub fn load_square(_blocking: &crate::rt::Blocking, path: &Path, size: u32) -> Option<Image> {

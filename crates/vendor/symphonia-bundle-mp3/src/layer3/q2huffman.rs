@@ -107,14 +107,19 @@ lazy_static! {
             Err(_) => unreachable!(),
         }
     };
-    /// REQUANTIZE_POW43 as bit patterns: the sign bit is ORed in.
-    static ref POW43_BITS: [u32; 8207] = {
-        let mut pow43 = [0u32; 8207];
-        for (i, pow43) in pow43.iter_mut().enumerate() {
-            *pow43 = f32::powf(i as f32, 4.0 / 3.0).to_bits();
+}
+
+/// REQUANTIZE_POW43 as bit patterns: the sign bit is ORed in.
+/// Allocated lazily on the heap so non-MP3 sessions pay zero .bss/.data.
+fn pow43_bits() -> &'static [u32; 8207] {
+    static POW43_BITS: std::sync::OnceLock<Box<[u32; 8207]>> = std::sync::OnceLock::new();
+    POW43_BITS.get_or_init(|| {
+        let mut pow43 = Vec::with_capacity(8207);
+        for i in 0..8207 {
+            pow43.push(f32::powf(i as f32, 4.0 / 3.0).to_bits());
         }
-        pow43
-    };
+        pow43.into_boxed_slice().try_into().unwrap()
+    })
 }
 
 /// The main data from a bit position on, read most-significant bit first.
@@ -216,7 +221,7 @@ pub(super) fn read_huffman_samples(
         return Ok(0);
     }
 
-    let pow43: &[u32; 8207] = &POW43_BITS;
+    let pow43: &[u32; 8207] = pow43_bits();
     let end = 8 * main_data.len();
     let mut bs = Bits { buf: main_data, pos: min(start, end), end };
 

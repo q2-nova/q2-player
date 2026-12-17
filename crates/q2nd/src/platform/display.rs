@@ -58,8 +58,8 @@ impl Display {
     pub(super) fn open() -> Result<Self, String> {
         crate::record_profile_stage("profile-platform-dlopen-begin");
         // SAFETY: fixed installed ABI; resolve all symbols before opening and
-        // retain the library for the entire exclusive handle lifetime.
-        let library = unsafe { Library::new("libq2platform.so") }.map_err(|e| e.to_string())?;
+        // retain the shared static library for the entire handle lifetime.
+        let library = super::platform_library()?;
         crate::record_profile_stage("profile-platform-dlopen-returned");
         let (open, close, enable, begin, finish, descriptor) = unsafe {
             (*library.get::<unsafe extern "C" fn() -> *mut c_void>(b"q2_display_open\0").map_err(|e| e.to_string())?,
@@ -73,7 +73,7 @@ impl Display {
         let pointer = unsafe { open() };
         crate::record_profile_stage("profile-platform-kms-returned");
         let pointer = NonNull::new(pointer).ok_or_else(|| format!("KMS open: {}", io::Error::last_os_error()))?;
-        Ok(Self { handle: Some(Handle { pointer, close, enable, begin, finish, descriptor, _library: Some(library), _exclusive: PhantomData }), mode: None, enabled: true, readiness: None, pending: None })
+        Ok(Self { handle: Some(Handle { pointer, close, enable, begin, finish, descriptor, _library: None, _exclusive: PhantomData }), mode: None, enabled: true, readiness: None, pending: None })
     }
 
     pub(super) fn enabled(&self) -> bool { self.enabled }

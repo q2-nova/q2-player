@@ -236,24 +236,48 @@ impl Canvas {
         }
         let rad = radius as f32;
         let area = r.intersect(&self.clip);
-        if area.is_empty() {
+        if area.is_empty() || alpha == 0 {
             return;
         }
         // Only the `radius` columns at each end of the `radius` rows at the
         // top and bottom have partial coverage; the rest is one span a row.
         let left_end = (r.x + radius).clamp(area.x, area.right());
         let right_start = (r.right() - radius).clamp(left_end, area.right());
+        let (x0, x1) = (r.x as f32, r.right() as f32);
+        let (y0, y1) = (r.y as f32, r.bottom() as f32);
+        let outer_r2 = (rad + 0.501) * (rad + 0.501);
+        let inner_r2 = if rad > 0.501 { (rad - 0.501) * (rad - 0.501) } else { -1.0 };
+        let qx_left = x0 + rad;
+        let qx_right = x1 - rad;
         for y in area.y..area.bottom() {
             let row = (y * self.width) as usize;
-            if y >= r.y + radius && y < r.bottom() - radius {
+            let qy = if y < r.y + radius {
+                y0 + rad
+            } else if y >= r.bottom() - radius {
+                y1 - rad
+            } else {
                 span::blend_color(&mut self.pixels[row + area.x as usize..row + area.right() as usize], c.0, alpha);
                 continue;
-            }
-            for x in (area.x..left_end).chain(right_start..area.right()) {
-                let a = Self::round_coverage(&r, rad, x, y) * alpha / 255;
-                if a != 0 {
-                    let p = &mut self.pixels[row + x as usize];
-                    *p = c.over(Color(*p), a).0;
+            };
+            let dy = (y as f32 + 0.5) - qy;
+            let dy2 = dy * dy;
+            for (range, qx) in [(area.x..left_end, qx_left), (right_start..area.right(), qx_right)] {
+                for x in range {
+                    let dx = (x as f32 + 0.5) - qx;
+                    let d2 = dx * dx + dy2;
+                    if d2 >= outer_r2 {
+                        continue;
+                    }
+                    let cov = if d2 <= inner_r2 {
+                        255
+                    } else {
+                        ((rad - d2.sqrt() + 0.5).clamp(0.0, 1.0) * 255.0) as u32
+                    };
+                    let a = cov * alpha / 255;
+                    if a != 0 {
+                        let p = &mut self.pixels[row + x as usize];
+                        *p = c.over(Color(*p), a).0;
+                    }
                 }
             }
             span::blend_color(&mut self.pixels[row + left_end as usize..row + right_start as usize], c.0, alpha);
@@ -281,6 +305,10 @@ impl Canvas {
         let max_y = pts.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32;
         let cl = self.clip;
         let (x0, x1) = (min_x.max(cl.x), max_x.min(cl.right()));
+        if x0 >= x1 {
+            return;
+        }
+        let span_w = (x1 - x0) as usize;
         for py in min_y.max(cl.y)..max_y.min(cl.bottom()) {
             let mut crossings = [[0f32; EDGES]; S as usize];
             let mut counts = [0usize; S as usize];
@@ -300,19 +328,84 @@ impl Canvas {
             if counts == [0; S as usize] {
                 continue;
             }
-            for px in x0..x1 {
-                let mut hits = 0;
+            if span_w <= 384 && counts.iter().all(|&n| n % 2 == 0) {
+                let mut row_hits = [0u8; 384];
                 for sy in 0..S as usize {
-                    let row = &crossings[sy][..counts[sy]];
-                    for sx in 0..S {
-                        let x = px as f32 + (sx as f32 + 0.5) / S as f32;
-                        hits += row.iter().filter(|cross| x < **cross).count() as i32 & 1;
+                    let row = &mut crossings[sy][..counts[sy]];
+                    for i in 1..row.len() {
+                        let v = row[i];
+                        let mut k = i;
+                        while k > 0 && row[k - 1].total_cmp(&v) == std::cmp::Ordering::Greater {
+                            row[k] = row[k - 1];
+                            k -= 1;
+                        }
+                        row[k] = v;
+                    }
+                    for pair in row.chunks_exact(2) {
+                        let (c0, c1) = (pair[0], pair[1]);
+                        if c1 <= x0 as f32 || c0 >= x1 as f32 || !(c0 < c1) {
+                            continue;
+                        }
+                        let p_start = if c0 <= x0 as f32 { x0 } else { (c0.floor() as i32).max(x0) };
+                        let p_end = if c1 >= x1 as f32 { x1 } else { (c1.ceil() as i32).min(x1) };
+                        let full_start = if c0 <= p_start as f32 {
+                            p_start
+                        } else {
+                            (c0.ceil() as i32).max(p_start).min(p_end)
+                        };
+                        let full_end = if c1 >= p_end as f32 {
+                            p_end
+                        } else {
+                            (c1.floor() as i32).min(p_end).max(full_start)
+                        };
+                        for px in p_start..full_start {
+                            let mut h = 0u8;
+                            for sx in 0..S {
+                                let x = px as f32 + (sx as f32 + 0.5) / S as f32;
+                                h += u8::from(c0 <= x && x < c1);
+                            }
+                            row_hits[(px - x0) as usize] += h;
+                        }
+                        if full_start < full_end {
+                            for hit in &mut row_hits[(full_start - x0) as usize..(full_end - x0) as usize] {
+                                *hit += 4;
+                            }
+                        }
+                        for px in full_end..p_end {
+                            let mut h = 0u8;
+                            for sx in 0..S {
+                                let x = px as f32 + (sx as f32 + 0.5) / S as f32;
+                                h += u8::from(c0 <= x && x < c1);
+                            }
+                            row_hits[(px - x0) as usize] += h;
+                        }
                     }
                 }
-                let alpha = (hits * 255 / (S * S)) as u32;
-                if alpha != 0 {
-                    let p = &mut self.pixels[(py * self.width + px) as usize];
-                    *p = c.over(Color(*p), alpha).0;
+                let row_off = (py * self.width) as usize;
+                for (i, &hits) in row_hits[..span_w].iter().enumerate() {
+                    if hits != 0 {
+                        let alpha = (hits as u32 * 255 / (S * S) as u32) as u32;
+                        if alpha != 0 {
+                            let p = &mut self.pixels[row_off + (x0 as usize + i)];
+                            *p = c.over(Color(*p), alpha).0;
+                        }
+                    }
+                }
+            } else {
+                for px in x0..x1 {
+                    let mut hits = 0;
+                    for sy in 0..S as usize {
+                        let row = &crossings[sy][..counts[sy]];
+                        for sx in 0..S {
+                            let x = px as f32 + (sx as f32 + 0.5) / S as f32;
+                            hits += row.iter().filter(|cross| x < **cross).count() as i32 & 1;
+                        }
+                    }
+                    let alpha = (hits * 255 / (S * S)) as u32;
+                    if alpha != 0 {
+                        let p = &mut self.pixels[(py * self.width + px) as usize];
+                        *p = c.over(Color(*p), alpha).0;
+                    }
                 }
             }
         }

@@ -90,9 +90,7 @@ fn reader(data: Vec<u8>, eof: bool) -> ReadAhead {
     let len = data.len().max(1) as u64;
     ReadAhead {
         shared: Arc::new(Shared {
-            buffer: Mutex::new(Buf {
-                data: data.into(), start: 0, eof, error: None, seek: None, closed: false,
-            }),
+            buffer: Mutex::new(Buf::from_bytes_for_test(data, eof)),
             ready: Arc::new(Event::default()),
             changed: tokio::sync::Notify::new(),
             card_hook: CardHook::default(),

@@ -8,6 +8,7 @@ pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS auto_downloads (
     kind TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT NOT NULL DEFAULT '',
     estimate INTEGER NOT NULL, added INTEGER NOT NULL, album TEXT, PRIMARY KEY(kind,id));
+CREATE INDEX IF NOT EXISTS auto_downloads_album ON auto_downloads(kind, album) WHERE album IS NOT NULL;
 UPDATE offline_sets SET name='Offline Mix' WHERE kind='auto' AND id='drive' AND name='Fill My Drive';
 ";
 

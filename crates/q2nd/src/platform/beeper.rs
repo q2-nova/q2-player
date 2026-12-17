@@ -1,6 +1,5 @@
 //! Owning evdev PWM-beeper bridge. Async pulse scheduling lives in clicker;
 //! only this module sees the ABI, raw descriptor and loaded symbol pointers.
-use libloading::Library;
 use std::ffi::c_int;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -8,20 +7,18 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 type Set = unsafe extern "C" fn(c_int, c_int) -> c_int;
 
 pub(super) struct Beeper {
-    // Drop the descriptor before unloading the bridge.
     fd: OwnedFd,
     set: Set,
     tone: Option<Set>,
-    _library: Library,
 }
 
 impl Beeper {
     pub(super) fn open() -> Result<Self, String> {
         assert!(crate::rt::may_wait_for_tasks(), "clicker discovery requires ordinary startup");
         // SAFETY: the installed bridge exports this fixed C ABI. Resolve all
-        // mandatory symbols before acquiring a descriptor, retaining the
-        // library for every call. Tone remains optional on older bridges.
-        let library = unsafe { Library::new("libq2platform.so") }.map_err(|e| e.to_string())?;
+        // mandatory symbols before acquiring a descriptor; the shared library
+        // stays loaded for the process lifetime.
+        let library = super::platform_library()?;
         let open = *unsafe { library.get::<unsafe extern "C" fn() -> c_int>(b"q2_clicker_open\0") }.map_err(|e| e.to_string())?;
         let set = *unsafe { library.get::<Set>(b"q2_clicker_set\0") }.map_err(|e| e.to_string())?;
         let tone = unsafe { library.get::<Set>(b"q2_clicker_tone\0") }.ok().map(|s| *s);
@@ -30,7 +27,7 @@ impl Beeper {
         let raw = unsafe { open() };
         if raw < 0 { return Err(io::Error::last_os_error().to_string()); }
         let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        Ok(Self { fd, set, tone, _library: library })
+        Ok(Self { fd, set, tone })
     }
 
     pub(super) fn pitched(&self) -> bool { self.tone.is_some() }

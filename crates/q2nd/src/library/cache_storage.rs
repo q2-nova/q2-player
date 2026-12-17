@@ -89,13 +89,34 @@ impl Library {
     /// Caller owns the publication gate; no newer publisher can reuse a victim
     /// between its file removal and index retirement.
     async fn remove_cache_rows(self: &Arc<Self>, rows: Vec<(String, String, PathBuf, u64)>) -> Result<(), String> {
-        for (id, variant, path, _) in rows {
+        if rows.is_empty() { return Ok(()); }
+        if rows.len() == 1 {
+            let (id, variant, path, _) = rows.into_iter().next().unwrap();
             let lib = self.clone();
             downloads::lane().run_isolated(move |blocking| remove_cache_file(blocking, &lib, path)).await.map_err(|_| "Cache storage worker stopped".to_string())??;
             self.db_run(move |blocking, db| db.forget_cached_song_checked(blocking, &id, &variant))
                 .await.map_err(|_| "Unable to update song cache index".to_string())?;
+            return Ok(());
         }
-        Ok(())
+        let lib = self.clone();
+        let (removed, unlink_error) = downloads::lane().run_isolated(move |blocking| {
+            let mut removed = Vec::with_capacity(rows.len());
+            for (id, variant, path, _) in rows {
+                if let Err(error) = remove_cache_file(blocking, &lib, path) {
+                    return (removed, Some(error));
+                }
+                removed.push((id, variant));
+            }
+            (removed, None)
+        }).await.map_err(|_| "Cache storage worker stopped".to_string())?;
+        if !removed.is_empty() {
+            self.db_run(move |blocking, db| db.forget_cached_songs_checked(blocking, &removed))
+                .await.map_err(|_| "Unable to update song cache index".to_string())?;
+        }
+        match unlink_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     pub(super) async fn evict_cache_owned(self: &Arc<Self>) -> Result<(), String> {

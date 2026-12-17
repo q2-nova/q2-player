@@ -1013,7 +1013,7 @@ impl Source for Downloads {
     fn cmd(&self, cmd: u32, _row: &Row, ctx: &mut Ctx) -> Action {
         match cmd {
             CMD_PAUSE => {
-                ctx.lib.downloads.set_paused(!ctx.lib.downloads.is_paused());
+                ctx.lib.set_downloads_paused(!ctx.lib.downloads.is_paused());
                 ctx.lib.notify(LibEvent::Downloads);
             }
             CMD_RETRY_SPOKEN => ctx.lib.retry_spoken_downloads(),

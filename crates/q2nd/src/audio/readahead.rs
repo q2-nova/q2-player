@@ -26,7 +26,8 @@ use symphonia::core::io::MediaSource;
 /// starts at half, so a stalled refill still leaves `CAP / 2` (about 26 s
 /// and 9 s).
 pub const CAP: usize = 2 * 1024 * 1024;
-const CHUNK: usize = 1024 * 1024;
+const CHUNK: usize = 512 * 1024;
+const MAX_CHUNKS: usize = CAP / CHUNK;
 /// After a seek reads start small and double up to CHUNK: decoders that
 /// bisect (FLAC, Ogg) seek several times per user seek.
 const FIRST: usize = 32 * 1024;
@@ -34,15 +35,177 @@ const FIRST: usize = 32 * 1024;
 /// watchdog, so a hung card shows up as a hang (as a blocked File read did).
 const STALL: Duration = Duration::from_secs(5);
 
+struct Chunk {
+    data: Vec<u8>,
+    off: usize,
+    len: usize,
+}
+
+impl Chunk {
+    fn remaining(&self) -> usize {
+        self.len - self.off
+    }
+    fn slice(&self) -> &[u8] {
+        &self.data[self.off..self.len]
+    }
+}
+
 struct Buf {
-    data: VecDeque<u8>,
-    /// File offset of `data[0]`.
+    chunks: VecDeque<Chunk>,
+    free: Vec<Vec<u8>>,
+    buffered: usize,
+    /// File offset of the first unread byte in `chunks`.
     start: u64,
     eof: bool,
     error: Option<(io::ErrorKind, String)>,
     /// A seek the worker has not served yet.
     seek: Option<u64>,
     closed: bool,
+}
+
+impl Buf {
+    fn len(&self) -> usize {
+        self.buffered
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.buffered == 0
+    }
+
+    #[cfg(test)]
+    fn empty_for_test(seek: Option<u64>) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            free: Vec::new(),
+            buffered: 0,
+            start: 0,
+            eof: false,
+            error: None,
+            seek,
+            closed: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_bytes_for_test(data: Vec<u8>, eof: bool) -> Self {
+        let buffered = data.len();
+        let mut chunks = VecDeque::new();
+        if buffered > 0 {
+            chunks.push_back(Chunk {
+                data,
+                off: 0,
+                len: buffered,
+            });
+        }
+        Self {
+            chunks,
+            free: Vec::new(),
+            buffered,
+            start: 0,
+            eof,
+            error: None,
+            seek: None,
+            closed: false,
+        }
+    }
+
+    fn chunk_cap_bytes(&self) -> usize {
+        self.chunks.iter().map(|c| c.data.capacity()).sum()
+    }
+
+    #[cfg(test)]
+    fn total_capacity(&self) -> usize {
+        self.chunk_cap_bytes() + self.free.iter().map(Vec::capacity).sum::<usize>()
+    }
+
+    fn return_buf(&mut self, mut buf: Vec<u8>) {
+        if buf.capacity() == CHUNK
+            && self.free.len() < 2
+            && self.chunk_cap_bytes() + self.free.iter().map(Vec::capacity).sum::<usize>() + CHUNK <= CAP
+        {
+            buf.clear();
+            self.free.push(buf);
+        }
+    }
+
+    fn clear_chunks(&mut self) {
+        while let Some(chunk) = self.chunks.pop_front() {
+            self.return_buf(chunk.data);
+        }
+        self.buffered = 0;
+    }
+
+    fn take_buf(&mut self, want: usize) -> Vec<u8> {
+        if want >= CHUNK / 2 {
+            if let Some(mut buf) = self.free.pop() {
+                buf.resize(want, 0);
+                return buf;
+            }
+        }
+        vec![0; want]
+    }
+
+    fn push_chunk(&mut self, data: Vec<u8>, count: usize) {
+        if count == 0 {
+            self.return_buf(data);
+            return;
+        }
+        if count <= CHUNK / 4 && data.capacity() == CHUNK {
+            let small = data[..count].to_vec();
+            self.return_buf(data);
+            self.chunks.push_back(Chunk {
+                data: small,
+                off: 0,
+                len: count,
+            });
+        } else {
+            self.chunks.push_back(Chunk {
+                data,
+                off: 0,
+                len: count,
+            });
+        }
+        self.buffered += count;
+    }
+
+    fn advance(&mut self, mut skip: usize) {
+        self.buffered -= skip;
+        self.start += skip as u64;
+        while skip > 0 {
+            let front = self.chunks.front_mut().expect("skip within buffered range");
+            let avail = front.remaining();
+            if skip < avail {
+                front.off += skip;
+                break;
+            }
+            skip -= avail;
+            let done = self.chunks.pop_front().unwrap();
+            self.return_buf(done.data);
+        }
+    }
+
+    fn copy_out(&mut self, out: &mut [u8]) -> usize {
+        let mut copied = 0;
+        while copied < out.len() {
+            let Some(front) = self.chunks.front_mut() else {
+                break;
+            };
+            let slice = front.slice();
+            let n = (out.len() - copied).min(slice.len());
+            out[copied..copied + n].copy_from_slice(&slice[..n]);
+            copied += n;
+            if n < slice.len() {
+                front.off += n;
+                break;
+            }
+            let done = self.chunks.pop_front().unwrap();
+            self.return_buf(done.data);
+        }
+        self.buffered -= copied;
+        self.start += copied as u64;
+        copied
+    }
 }
 
 struct Shared {
@@ -106,10 +269,7 @@ impl CardLane {
         });
         match job.await {
             Ok(result) => result,
-            Err(_) => (
-                vec![0; CHUNK],
-                Err(io::Error::other("Card read task stopped")),
-            ),
+            Err(_) => (Vec::new(), Err(io::Error::other("Card read task stopped"))),
         }
     }
 }
@@ -303,7 +463,9 @@ impl ReadAhead {
         let lane = CardLane::new()?;
         let shared = Arc::new(Shared {
             buffer: Mutex::new(Buf {
-                data: VecDeque::with_capacity(CAP),
+                chunks: VecDeque::with_capacity(MAX_CHUNKS),
+                free: Vec::new(),
+                buffered: 0,
                 start: 0,
                 eof: false,
                 error: None,
@@ -342,7 +504,6 @@ fn worker(
     async move {
         let _exit = exit;
         let lane = lane;
-        let mut chunk = vec![0; CHUNK];
         let mut faults_seen = DESCRIPTOR_FAULTS.load(Ordering::Relaxed);
         let mut filling = true;
         let mut size = FIRST;
@@ -354,7 +515,7 @@ fn worker(
                     return;
                 }
                 if let Some(at) = buffer.seek.take() {
-                    buffer.data.clear();
+                    buffer.clear_chunks();
                     buffer.start = at;
                     buffer.eof = false;
                     buffer.error = None;
@@ -362,31 +523,41 @@ fn worker(
                     size = FIRST;
                     input.reposition(at);
                 }
-                if buffer.data.len() < CAP / 2 {
+                if buffer.len() < CAP / 2 {
                     filling = true;
                 }
-                if filling && !buffer.eof && buffer.error.is_none() && buffer.data.len() < CAP {
+                if filling && !buffer.eof && buffer.error.is_none() && buffer.len() < CAP {
+                    let want = size.min(CAP - buffer.len());
                     Some((
-                        buffer.start + buffer.data.len() as u64,
-                        size.min(CAP - buffer.data.len()),
+                        buffer.start + buffer.len() as u64,
+                        want,
+                        buffer.take_buf(want),
                     ))
                 } else {
                     filling = false;
                     None
                 }
             };
-            let Some((at, want)) = next else {
+            let Some((at, want, mut chunk)) = next else {
                 changed.await;
                 continue;
             };
-            let ready = tokio::select! {
+            enum PrepareOutcome {
+                Superseded,
+                Ready(io::Result<Ready>),
+            }
+            let outcome = tokio::select! {
                 biased;
-                ()=shared.superseded()=>continue,
-                ready=input.prepare_read(at,&mut chunk[..want])=>ready,
+                () = shared.superseded() => PrepareOutcome::Superseded,
+                ready = input.prepare_read(at, &mut chunk[..want]) => PrepareOutcome::Ready(ready),
             };
-            let result = match ready {
-                Ok(Ready::Bytes(count)) => Ok(count),
-                Ok(Ready::Card(card, want, available)) => {
+            let result = match outcome {
+                PrepareOutcome::Superseded => {
+                    shared.buffer.lock().unwrap().return_buf(chunk);
+                    continue;
+                }
+                PrepareOutcome::Ready(Ok(Ready::Bytes(count))) => Ok(count),
+                PrepareOutcome::Ready(Ok(Ready::Card(card, want, available))) => {
                     // A card syscall cannot be cancelled. Join it even after
                     // close/new seek, then reject superseded bytes below.
                     let (returned, mut result) = lane.read(card, at, want, chunk, &shared).await;
@@ -401,7 +572,7 @@ fn worker(
                     }
                     result
                 }
-                Err(error) => Err(error),
+                PrepareOutcome::Ready(Err(error)) => Err(error),
             };
             if let Ok(count) = &result {
                 input.completed(at, *count);
@@ -409,16 +580,26 @@ fn worker(
             size = (size * 2).min(CHUNK);
             let mut buffer = shared.buffer.lock().unwrap();
             if buffer.closed {
+                drop(buffer);
                 return;
             }
-            if buffer.seek.is_some() || buffer.start + buffer.data.len() as u64 != at {
+            if buffer.seek.is_some() || buffer.start + buffer.len() as u64 != at {
+                buffer.return_buf(chunk);
                 continue;
             }
             match result {
-                Ok(0) => buffer.eof = true,
-                Ok(count) => buffer.data.extend(&chunk[..count]),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => buffer.error = Some((error.kind(), error.to_string())),
+                Ok(0) => {
+                    buffer.return_buf(chunk);
+                    buffer.eof = true;
+                }
+                Ok(count) => buffer.push_chunk(chunk, count),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    buffer.return_buf(chunk);
+                }
+                Err(error) => {
+                    buffer.return_buf(chunk);
+                    buffer.error = Some((error.kind(), error.to_string()));
+                }
             }
             shared.ready.notify();
         }
@@ -441,31 +622,21 @@ impl Read for ReadAhead {
             }
             if b.seek.is_none() && b.start <= self.pos {
                 let skip = (self.pos - b.start) as usize;
-                if skip < b.data.len() {
+                if skip < b.len() {
                     // Consumed bytes leave the buffer: the window only moves forward.
-                    b.data.drain(..skip);
-                    b.start = self.pos;
-                    let n = {
-                        let (front, back) = b.data.as_slices();
-                        let a = out.len().min(front.len());
-                        out[..a].copy_from_slice(&front[..a]);
-                        let c = (out.len() - a).min(back.len());
-                        out[a..a + c].copy_from_slice(&back[..c]);
-                        a + c
-                    };
-                    b.data.drain(..n);
-                    b.start += n as u64;
+                    b.advance(skip);
+                    let n = b.copy_out(out);
                     self.pos += n as u64;
                     // A full worker sleeps until a refill is useful. Waking it
                     // on every decoder read defeats the half-buffer policy.
                     // At the end of the file (or after a read error) there is
                     // nothing to refill: do not wake the I/O thread per read.
-                    if b.data.len() < CAP / 2 && !b.eof && b.error.is_none() {
+                    if b.len() < CAP / 2 && !b.eof && b.error.is_none() {
                         self.shared.changed.notify_one();
                     }
                     return Ok(n);
                 }
-                if b.eof && skip >= b.data.len() {
+                if b.eof && skip >= b.len() {
                     return Ok(0);
                 }
                 if let Some((kind, msg)) = &b.error {
@@ -507,7 +678,7 @@ impl Seek for ReadAhead {
         let target = target as u64;
         let (lock, cv) = (&self.shared.buffer, &self.shared.ready);
         let mut b = lock.lock().unwrap();
-        let end = b.start + b.data.len() as u64;
+        let end = b.start + b.len() as u64;
         // Inside the buffered window (or its end): no new read is needed.
         if b.seek.is_none() && b.start <= target && target <= end {
             self.pos = target;
@@ -539,9 +710,12 @@ impl Drop for ReadAhead {
         let (lock, cv) = (&self.shared.buffer, &self.shared.ready);
         let mut state = lock.lock().unwrap();
         state.closed = true;
-        let data = std::mem::take(&mut state.data);
+        state.buffered = 0;
+        let chunks = std::mem::take(&mut state.chunks);
+        let free = std::mem::take(&mut state.free);
         drop(state);
-        drop(data);
+        drop(chunks);
+        drop(free);
         cv.notify();
         self.shared.changed.notify_one();
     }
@@ -618,7 +792,7 @@ mod tests {
         let mut b = vec![0u8; 1000];
         r.read_exact(&mut b).unwrap();
         for _ in 0..200 {
-            if r.shared.buffer.lock().unwrap().data.len() >= CAP - 1000 {
+            if r.shared.buffer.lock().unwrap().len() >= CAP - 1000 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -630,8 +804,8 @@ mod tests {
         }
         assert_eq!(&b[..10], &data[got - 1000..got - 990]);
         assert!(
-            r.shared.buffer.lock().unwrap().data.capacity() <= CAP,
-            "one allocation of CAP"
+            r.shared.buffer.lock().unwrap().total_capacity() <= CAP,
+            "bounded allocation of CAP"
         );
         // A seek beyond the window waits on the stalled reader; the interrupt ends it.
         r.seek(SeekFrom::Start((CAP * 2 - 10) as u64)).unwrap();
@@ -752,8 +926,8 @@ mod progressive_tests {
         loop {
             let version = ready.version();
             let state = lock.lock().unwrap();
-            if state.data.len() >= CAP || state.error.is_some() || state.eof {
-                assert_eq!(state.data.len(), CAP);
+            if state.len() >= CAP || state.error.is_some() || state.eof {
+                assert_eq!(state.len(), CAP);
                 return;
             }
             drop(state);
@@ -807,12 +981,12 @@ mod progressive_tests {
         let (read, next) = immediate.expect("buffered playback waited for the stalled card");
         read.unwrap();
         assert_eq!(&next, &bytes[first..first + 4096]);
-        assert!(reader.shared.buffer.lock().unwrap().data.len() <= CAP);
+        assert!(reader.shared.buffer.lock().unwrap().len() <= CAP);
         let shared = reader.shared.clone();
         drop(reader);
         assert!(io_cancel.load(Ordering::Relaxed));
         assert!(!consumer_cancel.load(Ordering::Relaxed));
-        assert_eq!(shared.buffer.lock().unwrap().data.capacity(), 0);
+        assert_eq!(shared.buffer.lock().unwrap().total_capacity(), 0);
         std::fs::remove_file(path).unwrap();
             })
     }

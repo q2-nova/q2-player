@@ -25,9 +25,11 @@ const TOOLS_SECTIONS: &[&str] = &[".q2tools"];
 /// backtrace or stall sample may first fault their pages back in from the
 /// squashfs root.
 const UNWIND_SECTIONS: &[&str] = &[".eh_frame_hdr", ".eh_frame"];
-/// Whether the unwind tables stay locked: yes, unless the build sets
-/// `--cfg q2_unlock_unwind_tables`, which tools/locked_size.py also models.
-const LOCK_UNWIND_TABLES: bool = !cfg!(q2_unlock_unwind_tables);
+/// Whether the unwind tables stay locked: only in `stall-sampler` diagnostic
+/// builds (unless `--cfg q2_unlock_unwind_tables` is also set). Release builds
+/// link no unwinder, so unlocking `.eh_frame_hdr`/`.eh_frame` saves ~567 KiB
+/// of pinned RAM on the Q2 without affecting normal execution.
+const LOCK_UNWIND_TABLES: bool = cfg!(feature = "stall-sampler") && !cfg!(q2_unlock_unwind_tables);
 /// Alignment of the ranges left unlocked. mlock rounds outward to the kernel's
 /// pages, so a kernel with larger pages only locks more at each edge.
 const PAGE: usize = 4096;

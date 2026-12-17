@@ -152,8 +152,8 @@ fn spoken_inventory(blocking: &crate::rt::Blocking, db: &mut super::db::Db) -> R
     }).collect())
 }
 pub(super) fn stored_queue(blocking: &crate::rt::Blocking, db: &mut super::db::Db, logical: &str) -> Result<Vec<Song>, String> {
-    let mut songs = db.spoken_songs(blocking).map_err(|_| "Unable to read the spoken library".to_string())?
-        .into_iter().filter(|song| song.spoken.as_ref().is_some_and(|book| book.id == logical)).collect::<Vec<_>>();
+    let mut songs = db.spoken_songs_for_logical(blocking, logical).map_err(|_| "Unable to read the spoken library".to_string())?;
+    songs.retain(|song| song.spoken.as_ref().is_some_and(|book| book.id == logical));
     songs.sort_by_key(|song| song.spoken.as_ref().unwrap().offset_ms);
     Ok(songs)
 }

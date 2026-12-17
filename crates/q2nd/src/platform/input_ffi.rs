@@ -36,7 +36,7 @@ pub(super) struct Api {
 }
 impl Api {
     pub(super) fn load(_blocking: &rt::Blocking) -> Result<Self, String> {
-        let library = unsafe { Library::new("libq2platform.so") }.map_err(|e| e.to_string())?;
+        let library = super::platform_library()?;
         unsafe {
             let size = library
                 .get::<unsafe extern "C" fn() -> u32>(b"q2_input_bridge_size\0")
@@ -52,7 +52,7 @@ impl Api {
                     .map_err(|e| e.to_string())?,
                 touch_open: library.get(b"q2_touchscreen_open\0").ok().map(|open| *open),
                 touch_state: library.get(b"q2_touchscreen_state\0").ok().map(|state| *state),
-                _library: Some(library),
+                _library: None,
             })
         }
     }

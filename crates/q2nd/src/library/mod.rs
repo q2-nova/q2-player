@@ -880,6 +880,9 @@ impl Library {
             self.background_changed();
             self.sync_urgent.store(true, Ordering::Release);
             self.wake_sync();
+            self.downloads.wake();
+            self.wake_spoken_downloads();
+            self.wake_offline_groups();
         }
     }
 
@@ -928,8 +931,28 @@ impl Library {
         self.background_changed();
         self.downloads.interrupt();
         if on { self.direct_listens.cancel_network(); }
-        else { self.art.retry_missing(); self.wake_sync(); self.wake_offline_groups(); }
+        else {
+            self.art.retry_missing();
+            self.wake_sync();
+            self.wake_offline_groups();
+            self.downloads.wake();
+            self.wake_spoken_downloads();
+        }
         (self.notify)(LibEvent::Online(self.is_online()));
+    }
+
+    pub(super) fn wake_spoken_downloads(&self) {
+        if let Ok(slot) = self.shelf.try_read() {
+            slot.queue.wake.notify_one();
+        }
+    }
+
+    pub fn set_downloads_paused(&self, on: bool) {
+        self.downloads.set_paused(on);
+        if !on {
+            self.wake_spoken_downloads();
+            self.wake_offline_groups();
+        }
     }
 
     /// Wi-Fi is usable for Audiobookshelf: not in Offline Mode or a radio doze.
@@ -1317,6 +1340,8 @@ impl Library {
             self.radio_link_unconfirmed.store(false, Ordering::Release);
         }
         self.wake_offline_groups();
+        self.downloads.wake();
+        self.wake_spoken_downloads();
         link_changed();
         self.background_changed();
         self.probe_now.store(true, Ordering::Relaxed);
@@ -1802,7 +1827,7 @@ impl Library {
     pub(crate) fn reset_ui_fixture(&self) {
         self.music_epoch.fetch_add(1, Ordering::SeqCst);
         self.db().reset(&crate::rt::Blocking::dedicated_thread());
-        self.downloads.set_paused(false);
+        self.set_downloads_paused(false);
     }
 
     // Songs: open, stream, cache.
@@ -1900,7 +1925,12 @@ impl Library {
 }
 
 impl Drop for Library {
-    fn drop(&mut self) { self.sync_wake.notify_one(); self.shelf_auto.wake.notify_one(); self.direct_listens.wake(); }
+    fn drop(&mut self) {
+        self.sync_wake.notify_one();
+        self.shelf_auto.wake.notify_one();
+        self.direct_listens.wake();
+        self.wake_spoken_downloads();
+    }
 }
 
 /// How long a test waits for an event that must come (a reply, a released

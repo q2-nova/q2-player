@@ -136,8 +136,13 @@ impl Library {
         if !Arc::ptr_eq(&slot.generation, generation) { return; }
         slot.namespace = slot.namespaces.as_ref().and_then(|cache| cache.get(&prepared.key)).cloned().unwrap_or_default();
         if prepared.client.is_none() { crate::ux::set_abs(0); }
+        let wake = prepared.client.is_some();
         slot.config_key = prepared.key; slot.client = prepared.client;
         drop(slot); self.downloads.interrupt(); self.notify(super::LibEvent::SpokenChanged);
+        if wake {
+            self.wake_spoken_downloads();
+            self.shelf_auto.wake.notify_one();
+        }
     }
     fn install_shelf(&self, client: Option<Arc<Client>>, key: String) {
         if client.is_none() { crate::ux::set_abs(0); }

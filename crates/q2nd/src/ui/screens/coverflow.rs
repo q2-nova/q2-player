@@ -245,12 +245,130 @@ fn mirrored_row(row: i32, step: u32, h: f32, sh: f32, height: u32) -> u32 {
 /// `hidden` names rows not to draw (`draw_covers`).
 fn draw_turned(c: &mut Canvas, img: &Image, cx: f32, cy: f32, w: f32, hl: f32, hr: f32, shade: u32, hidden: Option<&Hidden>) {
     let Some((left, first, end)) = column_range(c, &Turned { img, cx, w, hl, hr, shade }) else { return };
+    if first >= end {
+        return;
+    }
     let (sw, sh) = (img.width as f32, img.height as f32);
     let clip = c.clip();
     let fixed = img.height <= 1024;
+    let n = (end - first) as usize;
+    if hl == hr
+        && hl.is_finite()
+        && hl > 0.0
+        && w.is_finite()
+        && w > 0.0
+        && n <= HIDDEN_W
+        && hidden.is_none_or(|h| {
+            let x0 = left + first;
+            x0 >= 0
+                && (left + end) as usize <= h.len()
+                && (first..end).all(|col| {
+                    let (a, b) = h[(left + col) as usize];
+                    a >= b
+                })
+        })
+    {
+        let h = hl;
+        let y0 = (cy - h / 2.0) as i32;
+        let rows = h.round() as i32;
+        let step = if fixed && rows <= 1024 {
+            (sh as f64 / h as f64 * (1u32 << (FRACTION - 1)) as f64).round() as u32
+        } else {
+            0
+        };
+        let (iw, last, width) = (img.width as usize, img.height - 1, c.width as usize);
+        let dst_x0 = (left + first) as usize;
+        let mut sx_buf = [0usize; HIDDEN_W];
+        let mut contiguous = true;
+        let mut expected_sx = 0usize;
+        for (i, col) in (first..end).enumerate() {
+            let u = (col as f32 + 0.5) / w;
+            let sx = ((u * sw) as u32).min(img.width - 1) as usize;
+            sx_buf[i] = sx;
+            if i == 0 {
+                expected_sx = sx;
+            } else if sx != expected_sx + i {
+                contiguous = false;
+            }
+        }
+        let sx0 = sx_buf[0];
+        let sx_slice = &sx_buf[..n];
+
+        if rows > 0 {
+            let from = y0.max(clip.y);
+            let to = y0.saturating_add(rows).min(clip.bottom());
+            for y in from..to {
+                let sy = source_row(y - y0, step, h, sh).min(last) as usize;
+                let src_row = &img.pixels[sy * iw..(sy + 1) * iw];
+                let dst_at = y as usize * width + dst_x0;
+                let dst_row = &mut c.pixels[dst_at..dst_at + n];
+                if contiguous {
+                    dst_row.copy_from_slice(&src_row[sx0..sx0 + n]);
+                } else {
+                    for (dst_px, &sx) in dst_row.iter_mut().zip(sx_slice) {
+                        *dst_px = src_row[sx];
+                    }
+                }
+                if shade != 0 {
+                    crate::gfx::span::blend_color(dst_row, Color::BLACK.0, shade);
+                }
+            }
+        }
+
+        let refl = (REFLECTION as f32 * h / SIZE as f32) as i32;
+        if refl > 0 {
+            let base = y0 + rows + 1;
+            let from = base.max(clip.y);
+            let to = base.saturating_add(refl).min(clip.bottom());
+            let shaded = shade / 3;
+            let mut src_buf = [0u32; HIDDEN_W];
+            for y in from..to {
+                let row = y - base;
+                let faded = if refl <= REFLECTION {
+                    FADE[refl as usize][row as usize] as u32
+                } else {
+                    fade(row, refl)
+                };
+                let alpha = faded.saturating_sub(shaded);
+                if alpha == 0 {
+                    continue;
+                }
+                let sy = mirrored_row(row, step, h, sh, img.height).min(last) as usize;
+                let src_row = &img.pixels[sy * iw..(sy + 1) * iw];
+                let dst_at = y as usize * width + dst_x0;
+                let dst_row = &mut c.pixels[dst_at..dst_at + n];
+                if contiguous {
+                    crate::gfx::span::blend_pixels(dst_row, &src_row[sx0..sx0 + n], alpha);
+                } else {
+                    for (slot, &sx) in src_buf[..n].iter_mut().zip(sx_slice) {
+                        *slot = src_row[sx];
+                    }
+                    crate::gfx::span::blend_pixels(dst_row, &src_buf[..n], alpha);
+                }
+            }
+        }
+        return;
+    }
+
     for col in first..end {
         let (u, h, y0, rows) = column(col, cy, w, hl, hr);
         let x = left + col;
+        // Clipped columns are on the canvas, which is at most HIDDEN_W wide with `hidden`.
+        let (hide_from, hide_to) = hidden.map_or((0, 0), |hidden| { let (a, b) = hidden[x as usize]; (a as i32, (b as i32).max(a as i32)) });
+        // The rows of [from, to) inside the clip, before and after the hidden rows.
+        let visible = |from: i32, to: i32| {
+            let (from, to) = (from.max(clip.y), to.min(clip.bottom()));
+            [(from, to.min(hide_from)), (from.max(hide_to), to)]
+        };
+        let cover_spans = if rows > 0 { visible(y0, y0.saturating_add(rows)) } else { [(0, 0), (0, 0)] };
+        let refl = (REFLECTION as f32 * h / SIZE as f32) as i32;
+        let base = y0 + rows + 1;
+        let refl_spans = if refl > 0 { visible(base, base.saturating_add(refl)) } else { [(0, 0), (0, 0)] };
+        let has_cover = cover_spans[0].0 < cover_spans[0].1 || cover_spans[1].0 < cover_spans[1].1;
+        let has_refl = refl_spans[0].0 < refl_spans[0].1 || refl_spans[1].0 < refl_spans[1].1;
+        if !has_cover && !has_refl {
+            continue;
+        }
         let strip = TurnedColumn {
             x,
             sx: ((u * sw) as u32).min(img.width - 1),
@@ -261,24 +379,14 @@ fn draw_turned(c: &mut Canvas, img: &Image, cx: f32, cy: f32, w: f32, hl: f32, h
             } else { 0 },
             shade,
         };
-        // Clipped columns are on the canvas, which is at most HIDDEN_W wide with `hidden`.
-        let (hide_from, hide_to) = hidden.map_or((0, 0), |hidden| { let (a, b) = hidden[x as usize]; (a as i32, (b as i32).max(a as i32)) });
-        // The rows of [from, to) inside the clip, before and after the hidden rows.
-        let visible = |from: i32, to: i32| {
-            let (from, to) = (from.max(clip.y), to.min(clip.bottom()));
-            [(from, to.min(hide_from)), (from.max(hide_to), to)]
-        };
-        if rows > 0 {
-            for (from, to) in visible(y0, y0.saturating_add(rows)) {
-                strip.cover(c, img, y0, from, to);
+        if has_cover {
+            for (from, to) in cover_spans {
+                if from < to { strip.cover(c, img, y0, from, to); }
             }
         }
-        // The reflection: mirrored, fading into the floor.
-        let refl = (REFLECTION as f32 * h / SIZE as f32) as i32;
-        if refl > 0 {
-            let base = y0 + rows + 1;
-            for (from, to) in visible(base, base.saturating_add(refl)) {
-                strip.reflection(c, img, base, refl, from, to);
+        if has_refl {
+            for (from, to) in refl_spans {
+                if from < to { strip.reflection(c, img, base, refl, from, to); }
             }
         }
     }
@@ -309,7 +417,9 @@ impl TurnedColumn {
                 *slot = img.pixels[(sy * iw + self.sx) as usize];
                 row += 1;
             }
-            crate::gfx::span::blend_color(&mut run[..n], Color::BLACK.0, self.shade);
+            if self.shade != 0 {
+                crate::gfx::span::blend_color(&mut run[..n], Color::BLACK.0, self.shade);
+            }
             let at = from as usize * width + self.x as usize;
             for (pixel, value) in c.pixels[at..].iter_mut().step_by(width).zip(&run[..n]) {
                 *pixel = *value;

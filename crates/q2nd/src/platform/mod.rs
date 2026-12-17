@@ -20,7 +20,19 @@ pub mod sim;
 use crate::audio::alsa::{AudioHw, SoftHw};
 use crate::gfx::Canvas;
 use crate::input::Raw;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// Shared handle to `libq2platform.so` so display, input, headphones, and beeper
+/// resolve symbols without repeating `dlopen` during startup.
+pub(super) fn platform_library() -> Result<&'static libloading::Library, String> {
+    static LIB: OnceLock<Result<libloading::Library, String>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        // SAFETY: `libq2platform.so` is the fixed platform C bridge in the image.
+        unsafe { libloading::Library::new("libq2platform.so") }.map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
 
 /// Optional hardware the settings screen offers only when present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

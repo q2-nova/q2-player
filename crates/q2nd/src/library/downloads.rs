@@ -202,8 +202,8 @@ pub(super) fn lane() -> &'static crate::rt::Jobs {
     LANE.get_or_init(|| crate::rt::Jobs::serial("downloads").expect("downloads lane"))
 }
 
-async fn wait_for_work(wake: &Notify, queued: usize) {
-    if queued == 0 {
+async fn wait_for_work(wake: &Notify, queued: usize, runnable: bool) {
+    if queued == 0 || !runnable {
         wake.notified().await;
     } else {
         tokio::select! {
@@ -213,15 +213,16 @@ async fn wait_for_work(wake: &Notify, queued: usize) {
     }
 }
 
-async fn queued(weak: &Weak<Library>) -> Option<usize> {
+async fn queued(weak: &Weak<Library>) -> Option<(usize, bool)> {
     let lib = weak.upgrade()?;
     let allow_auto = lib.automatic_downloads_enabled();
+    let runnable = !lib.downloads.is_paused() && lib.is_online();
     let pending = lib.db_run(move |blocking, db| {
         let count = db.download_counts(blocking).0;
         if allow_auto { count } else { count.saturating_sub(db.automatic_pending_music()) }
     });
     drop(lib);
-    Some(pending.await)
+    Some((pending.await, runnable))
 }
 
 /// Only active blocking work owns the library. Notify retains a wake arriving
@@ -229,12 +230,11 @@ async fn queued(weak: &Weak<Library>) -> Option<usize> {
 /// did. Dropping the library wakes an idle waiter immediately.
 async fn run(weak: Weak<Library>, wake: Arc<Notify>) {
     loop {
-        let Some(count) = queued(&weak).await else { return };
-        wait_for_work(&wake, count).await;
-        let Some(count) = queued(&weak).await else { return };
-        if count == 0 { continue; }
+        let Some((count, runnable)) = queued(&weak).await else { return };
+        wait_for_work(&wake, count, runnable).await;
+        let Some((count, runnable)) = queued(&weak).await else { return };
+        if count == 0 || !runnable { continue; }
         let Some(lib) = weak.upgrade() else { return };
-        if lib.downloads.is_paused() || !lib.is_online() { continue; }
         // Detached ownership survives coordinator cancellation until writes and
         // publication finish. No externally exposed handle aborts this task.
         if let Err(error) = crate::rt::io().spawn(async move { drain(lib).await }).await {
@@ -1138,18 +1138,25 @@ mod tests {
     async fn empty_download_queue_waits_for_a_kick_and_queued_work_retains_retry() {
         let wake = Arc::new(Notify::new());
         let task_wake = wake.clone();
-        let empty = tokio::spawn(async move { wait_for_work(&task_wake, 0).await });
+        let empty = tokio::spawn(async move { wait_for_work(&task_wake, 0, true).await });
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(7200)).await;
         assert!(!empty.is_finished(), "an empty queue has no hourly liveness poll");
         wake.notify_one();
         empty.await.unwrap();
+        let offline_wake = wake.clone();
+        let offline = tokio::spawn(async move { wait_for_work(&offline_wake, 1, false).await });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(7200)).await;
+        assert!(!offline.is_finished(), "paused or offline downloads have no periodic poll");
+        wake.notify_one();
+        offline.await.unwrap();
         // A kick delivered before registration is retained too.
         wake.notify_one();
         let now = tokio::time::Instant::now();
-        wait_for_work(&wake, 0).await;
+        wait_for_work(&wake, 0, true).await;
         assert_eq!(tokio::time::Instant::now(), now);
-        wait_for_work(&wake, 1).await;
+        wait_for_work(&wake, 1, true).await;
         assert_eq!(tokio::time::Instant::now() - now, Duration::from_secs(15));
     }
 

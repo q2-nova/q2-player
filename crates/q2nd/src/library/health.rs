@@ -230,7 +230,8 @@ impl Library {
         if online {
             self.wake_recovered_sync();
             set_offline_cause(0);
-            if self.downloads.has_saved() { self.downloads.wake(); }
+            self.downloads.wake();
+            self.wake_offline_groups();
             self.art.retry_missing();
         }
         (self.notify)(LibEvent::Online(online));

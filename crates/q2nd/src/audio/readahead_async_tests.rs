@@ -152,7 +152,7 @@ fn drop_frees_buffer_but_joins_owned_card_work_before_retirement() {
     drop(reader);
     let retained = weak.upgrade().expect("owner must join its finite read");
     assert!(retained.buffer.lock().unwrap().closed);
-    assert_eq!(retained.buffer.lock().unwrap().data.capacity(), 0);
+    assert_eq!(retained.buffer.lock().unwrap().total_capacity(), 0);
     drop(retained);
     release_tx.send(()).unwrap();
     wait_until(|| weak.upgrade().is_none());
@@ -314,7 +314,7 @@ fn unsupported_range_falls_back_to_progress_and_is_requested_only_once() {
     .unwrap();
     reader.seek(SeekFrom::Start(4)).unwrap();
     wait_until(|| calls.load(Ordering::Relaxed) == 1);
-    assert!(reader.shared.buffer.lock().unwrap().data.is_empty());
+    assert!(reader.shared.buffer.lock().unwrap().is_empty());
     progress.advance(8);
     progress.finish();
     let mut tail = Vec::new();
@@ -365,14 +365,7 @@ fn typed_file_reads_match_seeded_seek_read_oracle() {
 fn unpolled_owner_exit_completes_a_pending_seek_instead_of_hanging() {
         crate::audio::callback::test_scope(|| {
     let shared = Arc::new(Shared {
-        buffer: Mutex::new(Buf {
-            data: VecDeque::new(),
-            start: 0,
-            eof: false,
-            error: None,
-            seek: Some(9),
-            closed: false,
-        }),
+        buffer: Mutex::new(Buf::empty_for_test(Some(9))),
         ready: Arc::default(),
         changed: tokio::sync::Notify::new(),
         card_hook: CardHook::default(),
@@ -501,7 +494,7 @@ fn malformed_range_results_surface_without_card_reads_or_unbounded_buffer() {
             reader.read(&mut [0]).unwrap_err().to_string(),
             "invalid seek block"
         );
-        assert!(reader.shared.buffer.lock().unwrap().data.is_empty());
+        assert!(reader.shared.buffer.lock().unwrap().is_empty());
         drop(reader);
         std::fs::remove_file(path).unwrap();
     }
@@ -555,8 +548,7 @@ fn unpolled_reader_owner_retires_file_on_finite_worker() {
     let mut file = crate::audio::source::ReadAheadFile::new(File::open(&path).unwrap());
     file.observe_close(closed);
     let shared = Arc::new(Shared {
-        buffer: Mutex::new(Buf { data: VecDeque::new(), start: 0, eof: false,
-            error: None, seek: None, closed: false }),
+        buffer: Mutex::new(Buf::empty_for_test(None)),
         ready: Arc::default(), changed: tokio::sync::Notify::new(), card_hook: CardHook::default(),
     });
     // Exercise the real controller's before-first-poll ownership, including

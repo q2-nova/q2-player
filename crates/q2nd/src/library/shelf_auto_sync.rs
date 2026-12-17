@@ -210,7 +210,7 @@ fn spawn_worker(lib: &Arc<Library>) {
     let wake = lib.shelf_auto.wake.clone();
     crate::rt::io().spawn(async move {
         let _finished = Finished(stopped);
-        let mut wait = Duration::ZERO;
+        let mut wait = Some(Duration::ZERO);
         let mut due = tokio::time::Instant::now();
         let mut last_generation: Option<Arc<()>> = None;
         let mut last_result = Status::Waiting;
@@ -228,7 +228,10 @@ fn spawn_worker(lib: &Arc<Library>) {
         // A full resync asked for from the connection page, until it runs.
         let mut asked_full = match weak.upgrade() { Some(lib) => lib.shelf_auto.unconditional.load(Ordering::Acquire), None => false };
         loop {
-            tokio::select! { _ = wake.notified() => {}, _ = tokio::time::sleep(wait) => {} }
+            match wait {
+                Some(delay) => tokio::select! { _ = wake.notified() => {}, _ = tokio::time::sleep(delay) => {} },
+                None => wake.notified().await,
+            }
             let Some(lib) = weak.upgrade() else { break };
             if lib.shelf_auto.stopping.load(Ordering::Acquire) { break; }
             let asked = lib.shelf_auto.request.swap(0, Ordering::AcqRel);
@@ -255,18 +258,18 @@ fn spawn_worker(lib: &Arc<Library>) {
             if asked != 0 { due = tokio::time::Instant::now(); }
             if !lib.maintenance_link_ready() || lib.shelf.read().unwrap().client.is_none() {
                 lib.shelf_sync_set_status(if last_result == Status::Current { Status::Current } else { Status::Waiting });
-                wait = FRESHNESS;
+                wait = None;
                 continue;
             }
             if lib.playback_transfer_running() || lib.spoken_playback_active() {
                 lib.shelf_sync_set_status(if last_result == Status::Current { Status::Current } else { Status::Waiting });
-                wait = RETRY;
+                wait = Some(RETRY);
                 continue;
             }
             if !lib.background_sync_allowed() {
                 // The screen or the charger wakes this owner.
                 lib.shelf_sync_set_status(if last_result == Status::Current { Status::Current } else { Status::Waiting });
-                wait = FRESHNESS;
+                wait = None;
                 continue;
             }
             if !stamp_checked && round.is_none() {
@@ -292,7 +295,7 @@ fn spawn_worker(lib: &Arc<Library>) {
             }
             if tokio::time::Instant::now() < due {
                 lib.shelf_sync_set_status(last_result);
-                wait = due.saturating_duration_since(tokio::time::Instant::now());
+                wait = Some(due.saturating_duration_since(tokio::time::Instant::now()));
                 continue;
             }
             lib.shelf_sync_set_status(Status::Syncing);
@@ -305,9 +308,10 @@ fn spawn_worker(lib: &Arc<Library>) {
                     // without it a restart could trust half-stored data.
                     if !record_stamp(&lib, &generation, None).await {
                         lib.shelf_sync_set_status(Status::Unavailable);
-                        wait = backoff(failures); failures = failures.saturating_add(1);
+                        let delay = backoff(failures); failures = failures.saturating_add(1);
+                        wait = Some(delay);
                         last_result = Status::Unavailable;
-                        due = tokio::time::Instant::now() + wait;
+                        due = tokio::time::Instant::now() + delay;
                         continue;
                     }
                     let kind = if full_due { SyncRound::full() } else { SyncRound::default() };
@@ -364,10 +368,10 @@ fn spawn_worker(lib: &Arc<Library>) {
                 record_full(&lib, &generation).await;
                 asked_full = false;
             }
-            match result {
+            let delay = match result {
                 Some(Ok(0)) if lib.shelf_generation_current(&generation) => {
                     record_stamp(&lib, &generation, Some(super::db::now())).await;
-                    lib.shelf_sync_set_status(Status::Current); wait = FRESHNESS; failures = 0; round = None;
+                    lib.shelf_sync_set_status(Status::Current); failures = 0; round = None; FRESHNESS
                 }
                 // Every page is stored; only covers are missing. The data is
                 // complete (a restart within FRESHNESS does not sync again),
@@ -376,16 +380,17 @@ fn spawn_worker(lib: &Arc<Library>) {
                 Some(Ok(missing)) if lib.shelf_generation_current(&generation) => {
                     log::info!("library sync complete; {missing} cover(s) unavailable, retried later");
                     record_stamp(&lib, &generation, Some(super::db::now())).await;
-                    lib.shelf_sync_set_status(Status::Current); wait = backoff(failures); failures = failures.saturating_add(1);
+                    lib.shelf_sync_set_status(Status::Current); let d = backoff(failures); failures = failures.saturating_add(1); d
                 }
                 Some(Err(_)) if lib.shelf_generation_current(&generation) => {
-                    lib.shelf_sync_set_status(Status::Unavailable); wait = backoff(failures); failures = failures.saturating_add(1); round = None;
+                    lib.shelf_sync_set_status(Status::Unavailable); let d = backoff(failures); failures = failures.saturating_add(1); round = None; d
                 }
                 // Interrupted: resume from `round` once allowed.
-                _ => { lib.shelf_sync_set_status(Status::Waiting); wait = Duration::ZERO; }
-            }
+                _ => { lib.shelf_sync_set_status(Status::Waiting); Duration::ZERO }
+            };
+            wait = Some(delay);
             last_result = lib.shelf_sync_status();
-            due = tokio::time::Instant::now() + wait;
+            due = tokio::time::Instant::now() + delay;
         }
     });
 }

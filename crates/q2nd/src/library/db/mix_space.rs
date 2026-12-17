@@ -27,12 +27,15 @@ pub(in crate::library) struct RetiredAudio {
     pub inode: String,
 }
 
-const MIX_ROWS: &str = "SELECT kind,id,album,
+const MIX_ROWS: &str = "WITH manual_songs(song_id) AS (
+            SELECT DISTINCT json_each.value FROM offline_sets s, json_each(s.songs)
+            WHERE (s.kind<>'auto' OR s.id<>'drive') AND json_each.value IS NOT NULL
+        )
+        SELECT kind,id,album,
             CASE WHEN kind='music' THEN
                 EXISTS(SELECT 1 FROM offline_songs WHERE song_id=a.id) AND
                 NOT EXISTS(SELECT 1 FROM download_queue WHERE song_id=a.id) AND
-                NOT EXISTS(SELECT 1 FROM offline_sets s,json_each(s.songs)
-                    WHERE (s.kind<>'auto' OR s.id<>'drive') AND json_each.value=a.id)
+                a.id NOT IN (SELECT song_id FROM manual_songs)
             ELSE
                 EXISTS(SELECT 1 FROM spoken_downloads WHERE logical=a.id) AND
                 NOT EXISTS(SELECT 1 FROM spoken_download_queue WHERE logical=a.id) AND

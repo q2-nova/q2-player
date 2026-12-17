@@ -231,7 +231,14 @@ pub(super) fn start(lib: &Arc<Library>) {
             let following = lib
                 .db_run(|_, db| db.any_offline_group_follows().unwrap_or(false))
                 .await;
-            interval = if enabled {
+            interval = if lib.offline_mode()
+                || lib.radio_dozing()
+                || lib.downloads.is_paused()
+                || lib.paths.ephemeral_media
+                || !lib.maintenance_link_ready()
+            {
+                Duration::ZERO
+            } else if enabled {
                 Duration::from_secs(60)
             } else if following {
                 Duration::from_secs(15 * 60)
