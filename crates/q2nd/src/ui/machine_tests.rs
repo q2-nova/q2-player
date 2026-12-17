@@ -198,22 +198,34 @@ fn the_app_follows_the_doze_policy_and_power_machine_under_generated_events() {
             // Recompute the audio ahead on this tick, from this position.
             w.app.doze_checked = None;
             w.app.doze_seen = None;
+            let now = Instant::now();
             let wifi = w.app.net.state();
+            let connected = wifi.ssid.is_some() && wifi.ip.is_some();
+            let dozing = w.app.net.dozing();
+            let away_dark = if dozing {
+                w.app.doze_away && !w.app.lib.playback_wants_radio()
+            } else {
+                !connected
+                    && !w.app.screen_on
+                    && !w.app.lib.playback_wants_radio()
+                    && w.app.dark_since.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(90))
+            };
             let playing = w.app.status.state == PlayState::Playing;
             let inputs = policy::Inputs {
                 enabled: true,
                 wifi_wanted: w.wifi_on && !w.offline,
-                connected: wifi.ssid.is_some() && wifi.ip.is_some(),
-                dozing: w.app.net.dozing(),
+                connected,
+                dozing,
                 playing,
                 stopped: w.app.status.state == PlayState::Stopped,
                 screen_on: w.app.screen_on,
                 airplay: false,
-                idle_ms: Instant::now().saturating_duration_since(w.app.last_input).as_millis() as u64,
+                idle_ms: now.saturating_duration_since(w.app.last_input).as_millis() as u64,
                 ahead_ms: w.app.lib.local_ahead_ms(&w.app.status.queue, w.app.status.index, w.app.status.position_ms, doze::LOOKAHEAD_SONGS),
                 fetching: w.app.lib.fetching(),
                 // The generated app sets `doze_paused_minutes` 0.
                 paused_doze: false,
+                away_dark,
             };
             prop_assert_eq!(w.app.net.wanted(), inputs.wifi_wanted, "the saved Wi-Fi choice after {:?}", happening);
             let (expected, effect) = policy::transition(inputs, thresholds);
@@ -222,11 +234,13 @@ fn the_app_follows_the_doze_policy_and_power_machine_under_generated_events() {
             prop_assert_eq!(w.app.lib.radio_dozing(), w.app.net.dozing(), "library and radio disagree after {:?}", happening);
             if w.app.net.dozing() {
                 prop_assert!(!w.app.lib.is_online() && w.app.net.wanted() && !w.app.screen_on);
-                prop_assert!(inputs.ahead_ms >= thresholds.wake_ms, "dozing with {} ms ahead", inputs.ahead_ms);
+                if !w.app.doze_away {
+                    prop_assert!(inputs.ahead_ms >= thresholds.wake_ms, "dozing with {} ms ahead", inputs.ahead_ms);
+                }
             }
             if effect == policy::Effect::Doze {
                 dozes.set(dozes.get() + 1);
-                prop_assert!(!inputs.fetching && inputs.ahead_ms >= thresholds.doze_ms);
+                prop_assert!(!inputs.fetching && (inputs.away_dark || inputs.ahead_ms >= thresholds.doze_ms));
             }
             if matches!(effect, policy::Effect::Wake(_)) { wakes.set(wakes.get() + 1); }
             prop_assert_eq!(w.app.power, q2_machines::power::Power::Idle);

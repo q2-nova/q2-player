@@ -628,6 +628,7 @@ fn main() {
 
     let mut app = App::new(lib.clone(), player.clone(), config, paths, net, tailscale, fonts, tx.clone());
     app.hardware = platform.hardware();
+    app.headphone_events = platform.headphone_events();
     app.bluetooth = bluetooth;
     app.apply_saved_queue(ui_runtime.block_on(saved_queue));
     log_startup("UI ready");

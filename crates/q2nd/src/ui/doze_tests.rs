@@ -737,3 +737,76 @@ fn each_wifi_power_up_reaches_bluetooth_once() {
     app.bluetooth.shutdown();
     drop(app); player.shutdown(); std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn unassociated_dark_radio_dozes_while_stopped_and_through_short_local_tracks() {
+    let _exclusive = crate::ui::TEST_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut platform = Headless { last: None };
+    let (mut app, player, root) = fixture(true);
+    app.net.set_enabled(true, &[]);
+    app.net.simulate_address(None);
+    app.screen_on = false;
+    app.last_input = Instant::now() - Duration::from_secs(90);
+    app.dark_since = Some(app.last_input);
+    app.status.state = PlayState::Stopped;
+    app.tick(&mut platform);
+    assert!(app.net.dozing(), "unassociated + dark 90s + stopped should doze");
+    assert!(app.doze_away);
+    // Repeated tick does not flap.
+    app.tick(&mut platform);
+    assert!(app.net.dozing());
+    // Wakes on screen on and clears doze_away.
+    app.screen_on = true;
+    app.dark_since = None;
+    app.last_input = Instant::now();
+    app.tick(&mut platform);
+    assert!(!app.net.dozing() && !app.doze_away);
+
+    // Short local track (< wake_ms) while unassociated + dark 90s: dozes and
+    // stays dozing when the track finishes (`stopped`).
+    let songs = queue(&app, 1, 1, 30);
+    playing(&mut app, songs, 0);
+    app.last_input = Instant::now() - Duration::from_secs(90);
+    app.dark_since = Some(app.last_input);
+    app.tick(&mut platform);
+    assert!(app.net.dozing(), "short local track unassociated should doze");
+    app.status.state = PlayState::Stopped;
+    app.tick(&mut platform);
+    assert!(app.net.dozing(), "finishing short local track stays dozing");
+
+    // Playing an uncached track requiring the radio wakes immediately with Low.
+    app.lib.want_radio_for_test(true);
+    app.tick(&mut platform);
+    assert!(!app.net.dozing() && !app.doze_away, "playback_wants_radio must wake away_dark doze");
+    app.lib.want_radio_for_test(false);
+
+    // Connected + stopped + dark 90s must still never doze.
+    app.net.simulate_address(Some("192.0.2.10"));
+    app.status.state = PlayState::Stopped;
+    app.last_input = Instant::now() - Duration::from_secs(90);
+    app.dark_since = Some(app.last_input);
+    app.tick(&mut platform);
+    assert!(!app.net.dozing(), "connected + stopped must never doze");
+
+    assert!(crate::rt::Ui::new().unwrap().block_on(app.settle_telemetry()));
+    drop(app); player.shutdown(); std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn next_wake_skips_1hz_unplug_poll_when_headphone_events_known() {
+    let _exclusive = crate::ui::TEST_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, player, root) = fixture(false);
+    app.config.power.sleep_minutes = 0;
+    app.config.playback.pause_on_unplug = true;
+    app.screen_on = false;
+    app.status.state = PlayState::Playing;
+    app.headphones = Some(true);
+    app.headphone_events = false;
+    assert_eq!(app.next_wake(), Duration::from_secs(1));
+    app.headphone_events = true;
+    assert!(app.next_wake() >= Duration::from_secs(20), "got {:?}", app.next_wake());
+    app.headphones = None;
+    assert_eq!(app.next_wake(), Duration::from_secs(1), "unknown jack still polls at 1s");
+    assert!(crate::rt::Ui::new().unwrap().block_on(app.settle_telemetry()));
+    drop(app); player.shutdown(); std::fs::remove_dir_all(root).unwrap();
+}

@@ -59,6 +59,8 @@ pub struct Inputs {
     pub fetching: bool,
     /// Paused-doze delay from `power.doze_paused_minutes`; None when 0 (off).
     pub paused_after: Option<Duration>,
+    /// Unassociated with Wi-Fi and dark long enough to power down the idle radio.
+    pub away_dark: bool,
 }
 
 /// The default `power.doze_paused_minutes`: one minute of dark screen (the
@@ -107,6 +109,7 @@ pub fn step(i: Inputs, t: Thresholds) -> Effect {
         // Dark and untouched for the delay: lighting the screen restarts it,
         // and so does input that leaves it dark (the wheel's volume, Play).
         paused_doze: !i.screen_on && i.paused_after.is_some_and(|after| i.dark.min(i.idle) >= after),
+        away_dark: i.away_dark,
     }, t).1
 }
 

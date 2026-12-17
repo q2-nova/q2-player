@@ -852,7 +852,7 @@ struct Engine<'a> {
 }
 
 /// Latency of the PCM's buffer: room for a stall of the card or the network.
-const LATENCY_US: u32 = 400_000;
+const LATENCY_US: u32 = 800_000;
 /// Close the PCM and power the DAC down after this long without playing.
 const IDLE_RELEASE: Duration = Duration::from_millis(outfsm::IDLE_RELEASE_MS);
 

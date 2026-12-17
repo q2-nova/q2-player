@@ -75,6 +75,8 @@ pub struct Inputs {
     /// A doze while paused is allowed: the screen has been off, with no
     /// input, for `power.doze_paused_minutes` (default 1; false when 0).
     pub paused_doze: bool,
+    /// Unassociated with Wi-Fi and dark long enough to power down the idle radio.
+    pub away_dark: bool,
 }
 
 /// The local audio needed ahead to doze and the margin that wakes the radio.
@@ -145,18 +147,17 @@ pub fn transition(i: Inputs, t: Thresholds) -> (bool, Effect) {
             else if !i.wifi_wanted { WakeReason::WifiOff }
             else if i.screen_on { WakeReason::Screen }
             else if i.airplay { WakeReason::AirPlay }
-            else if i.stopped { WakeReason::Stopped }
-            else if i.ahead_ms < t.wake_ms { WakeReason::Low }
+            else if !i.away_dark && i.stopped { WakeReason::Stopped }
+            else if !i.away_dark && i.ahead_ms < t.wake_ms { WakeReason::Low }
             else { return (true, Effect::None) };
         return (false, Effect::Wake(reason));
     }
-    let settled = i.enabled && i.wifi_wanted && i.connected && !i.screen_on && !i.airplay
-        && !i.fetching && i.idle_ms >= SETTLE_MS;
+    let base = i.enabled && i.wifi_wanted && !i.screen_on && !i.airplay && !i.fetching && i.idle_ms >= SETTLE_MS;
     let playing = i.playing && i.ahead_ms >= t.doze_ms;
     // Paused: nothing is consumed, so the wake margin keeps a resume local
     // and the doze from waking for low audio (hysteresis holds).
     let paused = i.paused_doze && !i.playing && !i.stopped && i.ahead_ms >= t.wake_ms;
-    let doze = settled && (playing || paused);
+    let doze = base && ((i.connected && (playing || paused)) || (i.away_dark && !i.connected));
     if doze { (true, Effect::Doze) } else { (false, Effect::None) }
 }
 
@@ -164,7 +165,7 @@ pub fn transition(i: Inputs, t: Thresholds) -> (bool, Effect) {
 mod tests {
     use super::*;
 
-    /// Exhaustive over the ten flags and boundary values of the three
+    /// Exhaustive over the eleven flags and boundary values of the three
     /// quantities, for boundary thresholds of each constructor.
     #[test]
     fn the_policy_table_holds_for_every_flag_combination_and_boundary_value() {
@@ -175,34 +176,35 @@ mod tests {
             assert!(t.valid(), "{t:?}");
             let aheads = [0, 1, t.wake_ms - 1, t.wake_ms, t.doze_ms - 1, t.doze_ms, u64::MAX];
             let idles = [0, SETTLE_MS - 1, SETTLE_MS, u64::MAX];
-            for bits in 0u32..1024 { for ahead_ms in aheads { for idle_ms in idles {
+            for bits in 0u32..2048 { for ahead_ms in aheads { for idle_ms in idles {
                 let f = |n: u32| bits & (1 << n) != 0;
                 let i = Inputs { enabled: f(0), wifi_wanted: f(1), connected: f(2), dozing: f(3), playing: f(4), stopped: f(5),
-                    screen_on: f(6), airplay: f(7), fetching: f(8), paused_doze: f(9), idle_ms, ahead_ms };
+                    screen_on: f(6), airplay: f(7), fetching: f(8), paused_doze: f(9), away_dark: f(10), idle_ms, ahead_ms };
                 let (dozing, effect) = transition(i, t);
                 cases += 1;
                 match effect {
                     Effect::Doze => {
                         assert!(!i.dozing && dozing);
-                        assert!(i.enabled && i.wifi_wanted && i.connected && !i.screen_on && !i.airplay
+                        assert!(i.enabled && i.wifi_wanted && !i.screen_on && !i.airplay
                             && !i.fetching && i.idle_ms >= SETTLE_MS, "{i:?}");
-                        assert!((i.playing && i.ahead_ms >= t.doze_ms)
-                            || (i.paused_doze && !i.playing && !i.stopped && i.ahead_ms >= t.wake_ms), "{i:?}");
+                        assert!((i.connected && ((i.playing && i.ahead_ms >= t.doze_ms)
+                            || (i.paused_doze && !i.playing && !i.stopped && i.ahead_ms >= t.wake_ms)))
+                            || (i.away_dark && !i.connected), "{i:?}");
                         // No flapping: the same inputs, now dozing, do not wake
                         // unless the queue is reported stopped while playing.
-                        if !i.stopped { assert_eq!(transition(Inputs { dozing: true, ..i }, t), (true, Effect::None)); }
+                        if i.away_dark || !i.stopped { assert_eq!(transition(Inputs { dozing: true, ..i }, t), (true, Effect::None)); }
                     }
                     Effect::Wake(_) => assert!(i.dozing && !dozing),
                     Effect::None => assert_eq!(dozing, i.dozing),
                 }
-                // Without the owner's paused doze, the policy is the playing-only one.
-                if !i.paused_doze && !i.dozing && effect == Effect::Doze { assert!(i.playing); }
-                if i.dozing && (!i.enabled || !i.wifi_wanted || i.screen_on || i.airplay || i.stopped || i.ahead_ms < t.wake_ms) {
+                // Without the owner's paused or away doze, the policy is the playing-only one.
+                if !i.away_dark && !i.paused_doze && !i.dozing && effect == Effect::Doze { assert!(i.playing); }
+                if i.dozing && (!i.enabled || !i.wifi_wanted || i.screen_on || i.airplay || (!i.away_dark && (i.stopped || i.ahead_ms < t.wake_ms))) {
                     assert!(matches!(effect, Effect::Wake(_)), "{i:?}");
                 }
             } } }
         }
-        assert_eq!(cases, 8 * 1024 * 7 * 4);
+        assert_eq!(cases, 8 * 2048 * 7 * 4);
     }
 
     #[test]
@@ -269,9 +271,10 @@ mod proofs {
         let (dozing, effect) = transition(i, t);
         if effect == Effect::Doze {
             assert!(dozing && !i.dozing);
-            assert!(!i.fetching && !i.screen_on && !i.airplay && i.connected && i.enabled && i.wifi_wanted);
+            assert!(!i.fetching && !i.screen_on && !i.airplay && i.enabled && i.wifi_wanted);
             assert!(i.idle_ms >= SETTLE_MS);
-            assert!((i.playing && i.ahead_ms >= t.doze_ms) || (i.paused_doze && !i.playing && !i.stopped && i.ahead_ms >= t.wake_ms));
+            assert!((i.connected && ((i.playing && i.ahead_ms >= t.doze_ms) || (i.paused_doze && !i.playing && !i.stopped && i.ahead_ms >= t.wake_ms)))
+                || (i.away_dark && !i.connected));
         }
     }
 
@@ -281,18 +284,18 @@ mod proofs {
         kani::assume(i.dozing);
         let t = any_thresholds();
         let (dozing, effect) = transition(i, t);
-        let must_wake = !i.enabled || !i.wifi_wanted || i.screen_on || i.airplay || i.stopped || i.ahead_ms < t.wake_ms;
+        let must_wake = !i.enabled || !i.wifi_wanted || i.screen_on || i.airplay || (!i.away_dark && (i.stopped || i.ahead_ms < t.wake_ms));
         assert!(matches!(effect, Effect::Wake(_)) == must_wake);
         assert!(dozing == !must_wake);
-        // Still dozing implies at least the wake margin (a minute or more,
+        // Still dozing connected implies at least the wake margin (a minute or more,
         // several rechecks) of audio remains.
-        if dozing { assert!(i.ahead_ms >= 60_000 && i.ahead_ms > RECHECK_MS); }
+        if dozing && !i.away_dark { assert!(i.ahead_ms >= 60_000 && i.ahead_ms > RECHECK_MS); }
     }
 
     #[kani::proof]
     fn a_doze_that_just_started_is_not_woken_by_the_same_inputs() {
         let i: Inputs = kani::any();
-        kani::assume(!i.stopped);
+        kani::assume(!i.stopped || i.away_dark);
         let t = any_thresholds();
         if transition(i, t).1 == Effect::Doze {
             assert!(transition(Inputs { dozing: true, ..i }, t) == (true, Effect::None));

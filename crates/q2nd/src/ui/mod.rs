@@ -596,6 +596,7 @@ pub struct App {
     status: Status,
     battery: Battery,
     headphones: Option<bool>,
+    pub headphone_events: bool,
     placeholders: HashMap<u32, Arc<Image>>,
     config_save: Option<Instant>,
     config_save_failed: bool,
@@ -611,6 +612,7 @@ pub struct App {
     #[cfg(test)]
     settle_doze_fixture: bool,
     doze_fetching: bool,
+    doze_away: bool,
     /// Per-cycle doze telemetry in internal state.
     doze_log: doze_log::DozeLog,
     doze_probe: doze_probe::DozeProbe,
@@ -746,6 +748,7 @@ impl App {
             status: Status::default(),
             battery: Battery::default(),
             headphones: None,
+            headphone_events: false,
             placeholders: HashMap::new(),
             config_save: None,
             config_save_failed: false,
@@ -760,6 +763,7 @@ impl App {
             #[cfg(test)]
             settle_doze_fixture: false,
             doze_fetching: false,
+            doze_away: false,
             doze_log: doze_log::DozeLog::new(Some(doze_log_path)),
             doze_probe: doze_probe::DozeProbe::default(),
             doze_refill: false,
@@ -1854,10 +1858,13 @@ impl App {
         // The radio's intent is the state and the library's flag follows it.
         // An explicit Wi-Fi or Offline choice, or the Wi-Fi worker rolling a
         // failed radio-down back, ends a doze without this policy's wake.
-        if !dozing && self.lib.radio_dozing() {
-            self.lib.set_radio_doze(false);
-            self.doze_refill = true;
-            self.doze_log.finish(now);
+        if !dozing {
+            self.doze_away = false;
+            if self.lib.radio_dozing() {
+                self.lib.set_radio_doze(false);
+                self.doze_refill = true;
+                self.doze_log.finish(now);
+            }
         }
         if !enabled && !dozing && !self.doze_refill { return; }
         let playing = matches!(self.status.state, PlayState::Playing | PlayState::Buffering);
@@ -1893,12 +1900,19 @@ impl App {
         // A player stream waits for the radio: wake it as for low audio.
         if dozing && self.lib.playback_wants_radio() { self.doze_ahead_ms = 0; }
         let wifi = self.net.state();
-        let away_dark = wifi.ssid.is_none() && wifi.ip.is_none()
-            && self.dark_since.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(90));
+        let connected = wifi.ssid.is_some() && wifi.ip.is_some();
+        let away_dark = if dozing {
+            self.doze_away && !self.lib.playback_wants_radio()
+        } else {
+            !connected
+                && !self.screen_on
+                && !self.lib.playback_wants_radio()
+                && self.dark_since.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(90))
+        };
         let inputs = doze::Inputs {
             enabled,
             wifi_wanted: self.net.wanted(),
-            connected: (wifi.ssid.is_some() && wifi.ip.is_some()) || away_dark,
+            connected,
             dozing,
             playing,
             stopped: self.status.state == PlayState::Stopped,
@@ -1908,6 +1922,7 @@ impl App {
             ahead_ms: self.doze_ahead_ms,
             fetching: fetching || self.powered_download(),
             paused_after,
+            away_dark,
         };
         let thresholds = if self.config.storage.fetch_minutes > 0 {
             doze::Thresholds::after_fetch(self.config.storage.fetch_low_minutes)
@@ -1916,6 +1931,7 @@ impl App {
         };
         match doze::step(inputs, thresholds) {
             doze::Effect::Doze => {
+                self.doze_away = away_dark;
                 // A completed fetch can permit doze on this very tick.
                 // Observe its end before Dozed closes the awake cycle.
                 self.doze_log.awake(now, inputs.connected, fetching, self.doze_ahead_ms, playing);
@@ -1937,6 +1953,7 @@ impl App {
                 crate::ux::record(crate::ux::Mark::DozeAhead, crate::ux::tagged(0, self.doze_ahead_ms / 1000));
             }
             doze::Effect::Wake(reason) => {
+                self.doze_away = false;
                 self.net.set_doze_async(false).await;
                 self.lib.set_radio_doze(false);
                 self.sync_tailscale_power();
@@ -2045,7 +2062,7 @@ impl App {
         // no longer performs periodic observations at these ticks.
         let now = Instant::now();
         let mut d = if self.screen_on { Duration::from_millis(250) }
-            else if self.status.is_active() && self.config.playback.pause_on_unplug { Duration::from_secs(1) }
+            else if self.status.is_active() && self.config.playback.pause_on_unplug && (self.headphones.is_none() || !self.headphone_events) { Duration::from_secs(1) }
             else { IDLE_TICK };
         if !self.screen_on {
             // Only deadlines still ahead: one that passed without effect (a
@@ -2055,6 +2072,12 @@ impl App {
             if let Some(t) = self.config_save { until(t + CONFIG_SAVE_DELAY); }
             let sleep = self.config.power.sleep_minutes as u64 * 60;
             if sleep > 0 { until(self.last_input + Duration::from_secs(sleep)); }
+            if !self.net.dozing() && self.net.wanted() && self.config.power.radio_doze && !self.portal.interactive() {
+                let wifi = self.net.state();
+                if wifi.ssid.is_none() || wifi.ip.is_none() {
+                    if let Some(at) = self.dark_since { until(at + Duration::from_secs(90)); }
+                }
+            }
         }
         if let Some(deadline) = self.sleep_timer {
             d = d.min(deadline.saturating_duration_since(now));

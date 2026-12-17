@@ -26,7 +26,7 @@ use symphonia::core::io::MediaSource;
 /// starts at half, so a stalled refill still leaves `CAP / 2` (about 26 s
 /// and 9 s).
 pub const CAP: usize = 2 * 1024 * 1024;
-const CHUNK: usize = 256 * 1024;
+const CHUNK: usize = 1024 * 1024;
 /// After a seek reads start small and double up to CHUNK: decoders that
 /// bisect (FLAC, Ogg) seek several times per user seek.
 const FIRST: usize = 32 * 1024;

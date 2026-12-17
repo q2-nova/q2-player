@@ -2,7 +2,9 @@
 //! Optional mainline service health. Only the actual UI/audio threads send pulses.
 //! Without `Q2ND_HEALTH_SOCKET` nothing is opened and the UI wait is not capped.
 use std::{cell::RefCell, os::unix::net::UnixDatagram, time::{Duration, Instant}};
-struct Health { socket: UnixDatagram, path: String, role: u8, last: Instant }
+struct Health { socket: UnixDatagram, path: String, role: u8, started: Instant, last: Instant }
+const STEADY_AFTER: Duration = Duration::from_secs(90);
+const STEADY_WAIT: Duration = Duration::from_secs(4);
 thread_local! { static HEALTH: RefCell<Option<Health>> = const { RefCell::new(None) }; }
 pub fn register(role: u8) {
     // The TLS sender belongs to the actual UI/player owner, initialized before
@@ -24,7 +26,8 @@ impl Health {
         nonblocking: impl FnOnce(&Self) -> std::io::Result<()>) -> std::io::Result<Self> {
         // Never publish a sender unless the kernel accepted nonblocking mode.
         // A saturated supervisor must not stop either the UI or PCM owner.
-        let health = Self { socket: UnixDatagram::unbound()?, path, role, last: Instant::now() - Duration::from_secs(2) };
+        let now = Instant::now();
+        let health = Self { socket: UnixDatagram::unbound()?, path, role, started: now, last: now - Duration::from_secs(2) };
         nonblocking(&health)?;
         Ok(health)
     }
@@ -43,7 +46,17 @@ impl Health {
     }
 }
 pub fn wait(duration: Duration) -> Duration {
-    HEALTH.with(|h| if h.borrow().is_some() { duration.min(Duration::from_secs(1)) } else { duration })
+    HEALTH.with(|h| match h.borrow().as_ref() {
+        Some(health) => {
+            let cap = if health.started.elapsed() < STEADY_AFTER {
+                Duration::from_secs(1)
+            } else {
+                STEADY_WAIT
+            };
+            duration.min(cap)
+        }
+        None => duration,
+    })
 }
 
 
@@ -138,6 +151,25 @@ mod tests {
             assert_eq!(bytes[0], role, "actual role remains the wire identity");
         }
         drop(receiver);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn health_wait_relaxes_from_1s_to_4s_after_boot_qualification_window() {
+        let root = std::env::var_os("Q2_GENERATED_TEST_ROOT").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("../../build/perf"))
+            .join(format!("health-wait-{:08x}", fastrand::u32(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("health.sock");
+        let _receiver = UnixDatagram::bind(&path).unwrap();
+        with_generated_sender(&path, b'U', || {
+            assert_eq!(wait(Duration::from_secs(30)), Duration::from_secs(1));
+            HEALTH.with(|h| {
+                h.borrow_mut().as_mut().unwrap().started = Instant::now() - STEADY_AFTER;
+            });
+            assert_eq!(wait(Duration::from_secs(30)), STEADY_WAIT);
+            assert_eq!(wait(Duration::from_millis(500)), Duration::from_millis(500));
+        }).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }
