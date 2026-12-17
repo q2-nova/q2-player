@@ -22,7 +22,7 @@
 
 use symphonia_core::audio::{AudioBuffer, Signal};
 
-use crate::q2bits::{window, Bits};
+use crate::q2bits::{window, window_in_bounds, Bits};
 use crate::q2simd::V4;
 use crate::{MagicCookie, ALAC_ELEM_TAG_CPE, ALAC_ELEM_TAG_END, ALAC_ELEM_TAG_LFE, ALAC_ELEM_TAG_SCE};
 
@@ -181,24 +181,109 @@ fn decode_element(
     let chan0 = Channel::read(bs, config);
     let chan1 = if is_cpe { Some(Channel::read(bs, config)) } else { None };
 
-    if shift > 0 {
+    if shift > 0 && n > 0 {
         // The tail bits are interleaved in the stream; kept as two planes so
         // the output pass loads them as vectors.
         let [tail0, tail1] = &mut work.tail;
-        // A local reader: its position stays in a register.
-        let mut tails = Bits { buf: bs.buf, pos: bs.pos };
-        if is_cpe {
-            for (t0, t1) in tail0[..n].iter_mut().zip(tail1[..n].iter_mut()) {
-                *t0 = tails.bits(shift) as i32;
-                *t1 = tails.bits(shift) as i32;
+        let tail_count = if is_cpe { n * 2 } else { n };
+        let tail_bits = tail_count * (shift as usize);
+        if bs.pos.saturating_add(tail_bits) > bs.buf.len().saturating_mul(8) {
+            return None;
+        }
+        let byte_off = bs.pos >> 3;
+        let bit_off = (bs.pos & 7) as u32;
+        if shift == 8 {
+            if bit_off == 0 {
+                if is_cpe {
+                    for ((t0, t1), pair) in tail0[..n]
+                        .iter_mut()
+                        .zip(tail1[..n].iter_mut())
+                        .zip(bs.buf[byte_off..byte_off + n * 2].chunks_exact(2))
+                    {
+                        *t0 = i32::from(pair[0]);
+                        *t1 = i32::from(pair[1]);
+                    }
+                }
+                else {
+                    for (t0, &b) in tail0[..n].iter_mut().zip(&bs.buf[byte_off..byte_off + n]) {
+                        *t0 = i32::from(b);
+                    }
+                }
+            }
+            else {
+                let rshift = 8 - bit_off;
+                let src = &bs.buf[byte_off..byte_off + tail_count + 1];
+                let mut prev = u32::from(src[0]);
+                if is_cpe {
+                    for ((t0, t1), pair) in
+                        tail0[..n].iter_mut().zip(tail1[..n].iter_mut()).zip(src[1..].chunks_exact(2))
+                    {
+                        let b0 = u32::from(pair[0]);
+                        let b1 = u32::from(pair[1]);
+                        *t0 = (((prev << bit_off) | (b0 >> rshift)) & 0xff) as i32;
+                        *t1 = (((b0 << bit_off) | (b1 >> rshift)) & 0xff) as i32;
+                        prev = b1;
+                    }
+                }
+                else {
+                    for (t0, &b) in tail0[..n].iter_mut().zip(&src[1..]) {
+                        let b = u32::from(b);
+                        *t0 = (((prev << bit_off) | (b >> rshift)) & 0xff) as i32;
+                        prev = b;
+                    }
+                }
             }
         }
         else {
-            for t0 in tail0[..n].iter_mut() {
-                *t0 = tails.bits(shift) as i32;
+            debug_assert_eq!(shift, 16);
+            if bit_off == 0 {
+                if is_cpe {
+                    for ((t0, t1), q) in tail0[..n]
+                        .iter_mut()
+                        .zip(tail1[..n].iter_mut())
+                        .zip(bs.buf[byte_off..byte_off + n * 4].chunks_exact(4))
+                    {
+                        *t0 = i32::from(u16::from_be_bytes([q[0], q[1]]));
+                        *t1 = i32::from(u16::from_be_bytes([q[2], q[3]]));
+                    }
+                }
+                else {
+                    for (t0, p) in tail0[..n]
+                        .iter_mut()
+                        .zip(bs.buf[byte_off..byte_off + n * 2].chunks_exact(2))
+                    {
+                        *t0 = i32::from(u16::from_be_bytes([p[0], p[1]]));
+                    }
+                }
+            }
+            else {
+                let rshift = 8 - bit_off;
+                let src = &bs.buf[byte_off..byte_off + tail_count * 2 + 1];
+                let mut prev = u32::from(src[0]);
+                if is_cpe {
+                    for ((t0, t1), q) in
+                        tail0[..n].iter_mut().zip(tail1[..n].iter_mut()).zip(src[1..].chunks_exact(4))
+                    {
+                        let b0 = u32::from(q[0]);
+                        let b1 = u32::from(q[1]);
+                        let b2 = u32::from(q[2]);
+                        let b3 = u32::from(q[3]);
+                        *t0 = (((prev << (8 + bit_off)) | (b0 << bit_off) | (b1 >> rshift)) & 0xffff) as i32;
+                        *t1 = (((b1 << (8 + bit_off)) | (b2 << bit_off) | (b3 >> rshift)) & 0xffff) as i32;
+                        prev = b3;
+                    }
+                }
+                else {
+                    for (t0, p) in tail0[..n].iter_mut().zip(src[1..].chunks_exact(2)) {
+                        let b0 = u32::from(p[0]);
+                        let b1 = u32::from(p[1]);
+                        *t0 = (((prev << (8 + bit_off)) | (b0 << bit_off) | (b1 >> rshift)) & 0xffff) as i32;
+                        prev = b1;
+                    }
+                }
             }
         }
-        bs.pos = tails.pos;
+        bs.pos += tail_bits;
     }
     if bs.overrun() {
         return None;
@@ -270,6 +355,48 @@ fn rice(buf: &[u8], pos: &mut usize, k: u32, escape_bits: u32) -> u32 {
     }
 }
 
+/// Upstream's `read_rice_code` on one window using unchecked in-bounds read.
+///
+/// # Safety
+/// `*pos < (buf.len() - 8) * 8` (with `buf.len() >= 9`) so both `*pos + 9`
+/// and `*pos + 25` have `(p >> 3) + 4 <= buf.len()`.
+#[allow(unsafe_code)]
+#[inline(always)]
+unsafe fn rice_fast(buf: &[u8], pos: &mut usize, k: u32, escape_bits: u32) -> u32 {
+    // SAFETY: Caller guarantees `*pos < (buf.len() - 8) * 8`.
+    let w = unsafe { window_in_bounds(buf, *pos) };
+    let prefix = (!w).leading_zeros();
+    if prefix > 8 {
+        let esc_pos = *pos + 9;
+        if escape_bits <= 25 {
+            // SAFETY: `(esc_pos >> 3) + 4 <= buf.len()`.
+            let ew = unsafe { window_in_bounds(buf, esc_pos) };
+            *pos = esc_pos + escape_bits as usize;
+            return (ew >> 1) >> (31 - escape_bits);
+        }
+        let mut escape = Bits { buf, pos: esc_pos };
+        let value = escape.bits(escape_bits);
+        *pos = escape.pos;
+        return value;
+    }
+    if k > 1 {
+        let value = (prefix << k) - prefix;
+        let suffix = (w << (prefix + 1)) >> (32 - k);
+        let long = u32::from(suffix > 1);
+        *pos += (prefix + k + long) as usize;
+        value + (suffix.wrapping_sub(1) & long.wrapping_neg())
+    }
+    else {
+        *pos += prefix as usize + 1;
+        if k == 1 {
+            prefix
+        }
+        else {
+            0
+        }
+    }
+}
+
 #[inline(always)]
 fn lg3a(val: u32) -> u32 {
     31 - ((val >> 9) + 3).leading_zeros()
@@ -277,16 +404,59 @@ fn lg3a(val: u32) -> u32 {
 
 /// The residuals of one channel into `out`, which holds zeros (zero runs are
 /// skipped, as upstream skips them).
+#[allow(unsafe_code)]
 fn read_residuals(bs: &mut Bits<'_>, chan: &Channel, kb: u32, start_mb: u32, pred_bits: u32, out: &mut [i32]) -> Option<()> {
     q2_span!(RESIDUAL);
     let n = out.len();
     let pb_factor = chan.pb_factor;
     let buf = bs.buf;
     let end = buf.len().saturating_mul(8);
+    let safe_end = if buf.len() >= 9 { (buf.len() - 8) * 8 } else { 0 };
     let mut pos = bs.pos;
     let mut mb = start_mb;
     let mut sign_toggle = 0;
     let mut i = 0;
+
+    // Fast path: when `kb <= RICE_MAX` and `pos < safe_end`, every window load
+    // inside `rice_fast` stays strictly inside `buf` without bounds checks or
+    // end-of-buffer overruns.
+    if kb <= RICE_MAX {
+        while i < n && pos < safe_end {
+            let k = lg3a(mb).min(kb);
+            // SAFETY: `pos < safe_end = (buf.len() - 8) * 8`.
+            let val = unsafe { rice_fast(buf, &mut pos, k, pred_bits) }.wrapping_add(sign_toggle);
+            out[i] = ((val >> 1) as i32) ^ -((val & 1) as i32);
+            if val > 0xffff {
+                mb = 0xffff;
+            }
+            else {
+                mb = mb.wrapping_sub(pb_factor.wrapping_mul(mb) >> 9);
+                mb = mb.wrapping_add(pb_factor.wrapping_mul(val));
+            }
+            sign_toggle = 0;
+            i += 1;
+            if mb < 128 && i < n {
+                // A run of zeros.
+                let k = mb.leading_zeros() - 24 + ((mb + 16) >> 6);
+                let zeros = if pos < safe_end {
+                    // SAFETY: `pos < safe_end = (buf.len() - 8) * 8`.
+                    unsafe { rice_fast(buf, &mut pos, k.min(kb), 16) }
+                }
+                else {
+                    rice(buf, &mut pos, k.min(kb), 16)
+                };
+                if zeros < 0xffff {
+                    sign_toggle = 1;
+                }
+                mb = 0;
+                i = i.saturating_add(zeros as usize);
+            }
+        }
+        if pos > end {
+            return None;
+        }
+    }
+
     while i < n {
         let k = lg3a(mb).min(kb);
         if k > RICE_MAX {
@@ -353,29 +523,76 @@ fn predict(chan: &Channel, pred_bits: u32, out: &mut [i32]) -> Option<()> {
         prev = clip_msbs(sample.wrapping_add(prev), clip);
         *sample = prev;
     }
-    // The orders encoders use get their own fully unrolled loop.
+    // The orders encoders use get their own fully unrolled loop with
+    // coefficients and sliding history window kept in registers.
     match order {
-        4 => predict_taps(out, &chan.coeffs, 4, chan.shift, clip),
-        5 => predict_taps(out, &chan.coeffs, 5, chan.shift, clip),
-        6 => predict_taps(out, &chan.coeffs, 6, chan.shift, clip),
-        8 => predict_taps(out, &chan.coeffs, 8, chan.shift, clip),
+        4 => predict_taps_const::<4>(out, &chan.coeffs, chan.shift, clip),
+        5 => predict_taps_const::<5>(out, &chan.coeffs, chan.shift, clip),
+        6 => predict_taps_const::<6>(out, &chan.coeffs, chan.shift, clip),
+        8 => predict_taps_const::<8>(out, &chan.coeffs, chan.shift, clip),
         _ => predict_taps(out, &chan.coeffs, order, chan.shift, clip),
     }
     Some(())
 }
 
-/// The adaptive FIR predictor over `out[order + 1..]`. Inlined with a
-/// constant `order` the tap loops unroll and `c` and `d` live in registers.
+/// Const-order adaptive FIR predictor keeping `c`, `past0` and `h` in registers.
 ///
 /// Per sample, as upstream: the prediction is the sum of coefficient times
 /// (sample - past0) over the `order` previous samples, past0 being the
-/// sample before those; then, when the residual is not zero, each
-/// coefficient moves one step toward the sign of its difference, oldest
-/// sample first, until the residual's remainder changes sign.
+/// sample before those; then, when the residual is not zero, each coefficient
+/// moves one step toward the sign of its difference, oldest sample first,
+/// until the residual's remainder changes sign.
+#[inline(always)]
+fn predict_taps_const<const ORDER: usize>(out: &mut [i32], coeffs: &[i32; 32], shift: u32, clip: u32) {
+    let mut c = [0i32; ORDER];
+    for j in 0..ORDER {
+        c[j] = coeffs[ORDER - 1 - j];
+    }
+    let mut past0 = out[0];
+    let mut h = [0i32; ORDER];
+    for j in 0..ORDER {
+        h[j] = out[1 + j];
+    }
+    let round = (1i32 << shift) >> 1;
+    for sample_slot in &mut out[ORDER + 1..] {
+        let mut d = [0i32; ORDER];
+        let mut sum = 0i32;
+        for j in 0..ORDER {
+            d[j] = h[j].wrapping_sub(past0);
+            sum = sum.wrapping_add(c[j].wrapping_mul(d[j]));
+        }
+        let mut res = *sample_slot;
+        let val = sum.wrapping_add(round) >> shift;
+        let next_sample = clip_msbs(res.wrapping_add(past0).wrapping_add(val), clip);
+        *sample_slot = next_sample;
+        past0 = h[0];
+        for j in 0..ORDER - 1 {
+            h[j] = h[j + 1];
+        }
+        h[ORDER - 1] = next_sample;
+        // Upstream's `val` is past0 - sample = -d and `sign` its signum, so
+        // `sign * val` is |d|. One loop handles both signs of `res`: `s` is 0
+        // or -1, and `flip = (dj >> 31) ^ s` negates `nz` and `dj` as needed.
+        if res != 0 {
+            let s = res >> 31;
+            for j in 0..ORDER {
+                let dj = d[j];
+                let flip = (dj >> 31) ^ s;
+                let nz = i32::from(dj != 0);
+                c[j] = c[j].wrapping_add((nz ^ flip).wrapping_sub(flip));
+                let step = (dj ^ flip).wrapping_sub(flip) >> shift;
+                res = res.wrapping_sub((1 + j as i32).wrapping_mul(step));
+                if ((res ^ s) < 0) | (res == 0) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The adaptive FIR predictor over `out[order + 1..]` for uncommon orders.
 #[inline(always)]
 fn predict_taps(out: &mut [i32], coeffs: &[i32; 32], order: usize, shift: u32, clip: u32) {
-    // c[j] multiplies the sample order - j frames back (upstream walks its
-    // coefficients in reverse).
     let mut c = [0i32; 32];
     for j in 0..order {
         c[j] = coeffs[order - 1 - j];
@@ -393,23 +610,16 @@ fn predict_taps(out: &mut [i32], coeffs: &[i32; 32], order: usize, shift: u32, c
         let mut res = w[order + 1];
         let val = sum.wrapping_add(round) >> shift;
         w[order + 1] = clip_msbs(res.wrapping_add(past0).wrapping_add(val), clip);
-        // Upstream's `val` is past0 - sample = -d and `sign` its signum, so
-        // `sign * val` is |d|. For a positive residual the coefficient moves
-        // by signum(d) and the remainder falls by (1 + j) * (|d| >> shift)
-        // until it is not positive; for a negative one the coefficient moves
-        // by -signum(d) and the remainder falls by (1 + j) * (-|d| >> shift)
-        // until it is not negative. One loop for both: `s` is 0 or -1 and
-        // `(x ^ s) - s` is x or -x. The residual's sign is unpredictable, so
-        // it must not be a branch.
         if res != 0 {
             let s = res >> 31;
             for j in 0..order {
-                let sign = i32::from(d[j] > 0) - i32::from(d[j] < 0);
-                c[j] = c[j].wrapping_add((sign ^ s).wrapping_sub(s));
-                let magnitude = d[j].wrapping_neg().wrapping_abs();
-                let step = (magnitude ^ s).wrapping_sub(s) >> shift;
+                let dj = d[j];
+                let flip = (dj >> 31) ^ s;
+                let nz = i32::from(dj != 0);
+                c[j] = c[j].wrapping_add((nz ^ flip).wrapping_sub(flip));
+                let step = (dj ^ flip).wrapping_sub(flip) >> shift;
                 res = res.wrapping_sub((1 + j as i32).wrapping_mul(step));
-                if (s == 0 && res <= 0) || (s != 0 && res >= 0) {
+                if ((res ^ s) < 0) | (res == 0) {
                     break;
                 }
             }

@@ -37,25 +37,48 @@ pub(crate) fn window(buf: &[u8], pos: usize) -> u32 {
     w << (pos & 7)
 }
 
+/// The 32 bits at `pos` without bounds checking.
+///
+/// # Safety
+/// `(pos >> 3) + 4 <= buf.len()` must hold.
+#[allow(unsafe_code)]
+#[inline(always)]
+pub(crate) unsafe fn window_in_bounds(buf: &[u8], pos: usize) -> u32 {
+    let i = pos >> 3;
+    debug_assert!(i + 4 <= buf.len());
+    // SAFETY: Caller guarantees `i + 4 <= buf.len()`.
+    let bytes = unsafe { core::ptr::read_unaligned(buf.as_ptr().add(i) as *const [u8; 4]) };
+    u32::from_be_bytes(bytes) << (pos & 7)
+}
+
 impl<'a> Bits<'a> {
     pub(crate) fn new(buf: &'a [u8]) -> Self {
         Bits { buf, pos: 0 }
     }
 
-    /// The next `n` bits (0..=32) as an unsigned number.
+    /// The next `n` bits (0..=25) as an unsigned number.
+    #[inline(always)]
+    pub(crate) fn bits_le25(&mut self, n: u32) -> u32 {
+        debug_assert!(n <= 25);
+        let w = window(self.buf, self.pos);
+        self.pos += n as usize;
+        // Two shifts: n = 0 gives 0.
+        (w >> 1) >> (31 - n)
+    }
+
+    /// The next `n` bits (0..=32) as an unsigned number (non-recursive so it
+    /// inlines cleanly at every call site).
     #[inline(always)]
     pub(crate) fn bits(&mut self, n: u32) -> u32 {
         debug_assert!(n <= 32);
         if n <= 25 {
-            let w = window(self.buf, self.pos);
-            self.pos += n as usize;
-            // Two shifts: n = 0 gives 0.
-            (w >> 1) >> (31 - n)
+            self.bits_le25(n)
         }
         else {
-            let high = self.bits(16);
-            let low = self.bits(n - 16);
-            (high << (n - 16)) | low
+            let high = self.bits_le25(16);
+            let rem = n - 16;
+            let low = self.bits_le25(rem);
+            (high << rem) | low
         }
     }
 
