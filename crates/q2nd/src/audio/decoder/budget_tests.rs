@@ -48,7 +48,7 @@ fn steady_state_conversion_does_not_allocate() {
             let mut ramp = GainRamp::default();
             ramp.start(0.5, 44100);
             // One pass sizes every buffer; a volume step starts a ramp.
-            let mut pass = |samples: &mut Samples, eq: &mut Equalizer, ramp: &mut GainRamp, volume: f32| {
+            let pass = |samples: &mut Samples, eq: &mut Equalizer, ramp: &mut GainRamp, volume: f32| {
                 let mut produced = 0;
                 for (float, integer) in packets.iter().rev() {
                     for decoded in [AudioBufferRef::F32(Cow::Borrowed(float)), AudioBufferRef::S32(Cow::Borrowed(integer))] {

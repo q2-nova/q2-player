@@ -174,7 +174,7 @@ pub(super) fn enable(_blocking: &Blocking, directory: &Path, header: Header) -> 
         return Err(invalid());
     }
     SLOTS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             (n < MAX_CONTEXTS).then_some(n + 1)
         })
         .map_err(|_| io::Error::other("crash context capacity reached"))?;

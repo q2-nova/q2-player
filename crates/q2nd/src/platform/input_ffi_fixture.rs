@@ -76,7 +76,7 @@ unsafe extern "C" fn mock_open(kind: c_int, _: c_int) -> c_int {
         .unwrap_or(-1)
 }
 unsafe extern "C" fn mock_read(fd: c_int, event: *mut Event) -> c_int {
-    if INTERRUPTS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+    if INTERRUPTS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
         unsafe { *libc::__errno_location() = libc::EINTR; }
         return 0;
     }

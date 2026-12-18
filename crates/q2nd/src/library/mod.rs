@@ -197,7 +197,7 @@ fn offline_cause() -> u8 {
 fn set_offline_cause(value: u8) {
     with_cause(|cause, epoch| {
         let epoch = (epoch.load(Ordering::Relaxed) & 0x00FF_FFFF) << 8;
-        let _ = cause.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+        let _ = cause.try_update(Ordering::Relaxed, Ordering::Relaxed,
             |stored| Some(u32::from(value & 0x0F) | (stored.wrapping_add(0x10) & 0xF0) | epoch));
     });
 }

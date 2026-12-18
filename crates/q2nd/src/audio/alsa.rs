@@ -276,7 +276,7 @@ impl<'a> Sink<'a> {
                     let result=fixture.steps.pop_front().unwrap_or(Ok(usize::MAX)).map(|n|if n==usize::MAX {remaining.len()/ch}else{n});
                     if result.is_err() {
                         let consumed=fixture.consumed_on_error.pop_front().unwrap_or(0);
-                        let _=fixture.queued.fetch_update(std::sync::atomic::Ordering::Relaxed,
+                        let _=fixture.queued.try_update(std::sync::atomic::Ordering::Relaxed,
                             std::sync::atomic::Ordering::Relaxed,|queued|Some(queued.saturating_sub(consumed)));
                         if let Some(on_error)=fixture.on_error.take() {on_error();}
                     }

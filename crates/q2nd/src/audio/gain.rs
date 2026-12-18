@@ -239,7 +239,7 @@ mod tests {
             prop_assert!(!ramp.active());
             let mut current = start;
             let step = 10f64.powf(1000.0 / rate as f64 / 20.0) * 1.0001;
-            let mut advance = |ramp: &mut GainRamp, current: &mut f32, target: f32| -> Result<(), TestCaseError> {
+            let advance = |ramp: &mut GainRamp, current: &mut f32, target: f32| -> Result<(), TestCaseError> {
                 let next = ramp.next();
                 prop_assert!(next.is_finite() && next >= current.min(target) && next <= current.max(target), "{} -> {} toward {}", *current, next, target);
                 // Below -120 dB the ramp steps to and from exact zero.

@@ -40,7 +40,7 @@ struct Counters {
     reentrant: AtomicU32, sink_failures: AtomicU32, after_close: AtomicU32, after_close_stall: AtomicU32,
 }
 fn increment(value: &AtomicU32) {
-    let _ = value.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(old.saturating_add(1)));
+    let _ = value.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(old.saturating_add(1)));
 }
 impl Counters {
     fn report(&self) -> Report {

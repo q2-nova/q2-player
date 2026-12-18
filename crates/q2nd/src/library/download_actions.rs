@@ -181,7 +181,7 @@ fn wait(future: impl Future<Output = Result<(), String>> + Send + 'static) -> Re
 mod tests {
     use super::*;
     use crate::{config::{Config, Paths}, rt};
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
     fn fixture() -> (Arc<Library>, tokio::sync::mpsc::UnboundedReceiver<()>, Song, OfflineSet) {
         let mut config = Config::default();

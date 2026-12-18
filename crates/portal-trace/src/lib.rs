@@ -48,7 +48,7 @@ impl QueueStats {
         };
         if self
             .slots
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (used < slots).then_some(used + 1)
             })
             .is_err()
@@ -57,7 +57,7 @@ impl QueueStats {
         }
         if self
             .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (bytes <= limit.saturating_sub(used)).then_some(used + bytes)
             })
             .is_err()
