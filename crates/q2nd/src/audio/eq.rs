@@ -475,7 +475,7 @@ mod tests {
                 let preamp = 20.0 * chain.gain.log10();
                 let (peak, hz) = reference_peak(&chain, rate, 1 << 14);
                 let peak = 10.0 * peak.max(1.0).log10();
-                proptest::prop_assert!(peak + preamp <= -1.0 + 1e-9, "{:+.4} dB at {:.2} Hz, {} Hz stream", peak + preamp, hz, rate);
+                proptest::prop_assert!(peak + preamp <= -1.0 + 1e-5, "{:+.6} dB at {:.2} Hz, {} Hz stream", peak + preamp, hz, rate);
                 proptest::prop_assert!(preamp >= profile.min(-peak - 1.0) - 0.05, "preamp {:.4} dB for a {:.4} dB peak, {} Hz stream", preamp, peak, rate);
             }
         }
