@@ -158,3 +158,24 @@ class PromoteStockTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][:3], ['gh', 'release', 'create'])
         self.assertEqual(calls[1], ['gh', 'release', 'edit', 'v0.1.0', '--repo', 'q2-nova/q2-player', '--draft=false', '--latest'])
+
+    def test_relative_markdown_link_in_notes_rejected(self):
+        notes = self.directory / 'notes.md'
+        os_url = 'https://github.com/q2-nova/q2-os/releases/tag/v0.1.0-rc.5'
+        notes.write_text(
+            f'[guide](install.md) {os_url} V1.32 V0.10 player-source.tar.gz '
+            'buildroot-legal-info.tar.gz stock-radio-source.tar.gz\n'
+        )
+        os_release = self.os_release | {'url': os_url}
+        argv = [
+            'promote-stock.py', '--candidate', TAG, '--stable', 'v0.1.0',
+            '--directory', str(self.directory), '--os-repo', str(self.directory),
+            '--notes', str(notes),
+        ]
+        with patch.dict(PROMOTE['main'].__globals__,
+                        signed_commit=lambda repo, tag: 'b' * 40 if repo == 'q2-nova/q2-os' else COMMIT,
+                        release=lambda repo, tag: os_release if repo == 'q2-nova/q2-os' else self.draft), \
+             patch('sys.argv', argv), \
+             patch('subprocess.check_output', side_effect=lambda cmd, text=False: 'b' * 40 + '\n' if 'rev-parse' in cmd else b''):
+            with self.assertRaisesRegex(ValueError, 'absolute URLs, not relative paths'):
+                PROMOTE['main']()

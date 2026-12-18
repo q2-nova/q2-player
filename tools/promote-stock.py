@@ -120,6 +120,8 @@ def main():
             or report['version'] not in notes or 'player-source.tar.gz' not in notes
             or 'buildroot-legal-info.tar.gz' not in notes or 'stock-radio-source.tar.gz' not in notes):
         raise ValueError('notes must name tested firmware versions and matching source')
+    if re.search(r'(?<!!)\[[^\]]*\]\((?![a-z][a-z0-9+.-]*:|#)[^)\s]+\)', notes):
+        raise ValueError('release notes must use absolute URLs, not relative paths')
     source = signed_commit(args.repo, args.candidate)
     local = check(release(args.repo, args.candidate), args.directory, args.candidate,
                   source, args.os_repo, args.hardware, os_release)
