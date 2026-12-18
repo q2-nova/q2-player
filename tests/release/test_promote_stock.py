@@ -81,12 +81,15 @@ class PromoteStockTest(unittest.TestCase):
             {'name': name, 'digest': 'sha256:' + stock['digest'](self.directory / name)}
             for name in PROMOTE['ASSETS']]}
 
-    def check(self):
+    def check(self, hardware=True):
         return PROMOTE['check'](self.draft, self.directory, TAG, COMMIT, self.directory,
-                                self.qualified, self.os_release)
+                                self.qualified if hardware else None, self.os_release)
 
     def test_exact_checked_candidate(self):
         self.assertEqual(self.check()['update.tar'], 'sha256:' + self.sha)
+
+    def test_exact_checked_candidate_without_hardware_report(self):
+        self.assertEqual(self.check(hardware=False)['update.tar'], 'sha256:' + self.sha)
 
     def test_modified_draft_rejected(self):
         (self.directory / 'update.tar').write_bytes(b'different')
@@ -109,3 +112,49 @@ class PromoteStockTest(unittest.TestCase):
         self.os_release['assets'][0]['digest'] = 'sha256:' + '1' * 64
         with self.assertRaisesRegex(ValueError, 'source release is unavailable'):
             self.check()
+
+    def test_stage_and_publish(self):
+        notes = self.directory / 'notes.md'
+        os_url = 'https://github.com/q2-nova/q2-os/releases/tag/v0.1.0-rc.5'
+        notes.write_text(
+            f'{os_url} V1.32 V0.10 player-source.tar.gz buildroot-legal-info.tar.gz stock-radio-source.tar.gz\n'
+        )
+        os_release = self.os_release | {'url': os_url}
+        staged = {'tagName': 'v0.1.0', 'isDraft': True, 'isPrerelease': False,
+                  'assets': self.draft['assets'], 'url': 'https://example.invalid/v0.1.0'}
+        published = staged | {'isDraft': False}
+        releases = {
+            ('q2-nova/q2-os', 'v0.1.0-rc.5'): [os_release],
+            ('q2-nova/q2-player', TAG): [self.draft],
+            ('q2-nova/q2-player', 'v0.1.0'): [staged, published],
+        }
+        calls = []
+
+        def fake_release(repo, tag):
+            return releases[(repo, tag)].pop(0)
+
+        def fake_run(cmd, check=False):
+            calls.append(cmd)
+
+        def fake_check_output(cmd, text=False):
+            if 'rev-parse' in cmd:
+                return 'b' * 40 + '\n'
+            return b''
+
+        argv = [
+            'promote-stock.py', '--candidate', TAG, '--stable', 'v0.1.0',
+            '--directory', str(self.directory), '--os-repo', str(self.directory),
+            '--notes', str(notes), '--stage', '--publish',
+        ]
+        with patch.dict(PROMOTE['main'].__globals__,
+                        signed_commit=lambda repo, tag: 'b' * 40 if repo == 'q2-nova/q2-os' else COMMIT,
+                        release=fake_release,
+                        gh=lambda *_: [],
+                        check_updater_bluetooth=lambda *_: None), \
+             patch('sys.argv', argv), \
+             patch('subprocess.check_output', side_effect=fake_check_output), \
+             patch('subprocess.run', side_effect=fake_run):
+            PROMOTE['main']()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][:3], ['gh', 'release', 'create'])
+        self.assertEqual(calls[1], ['gh', 'release', 'edit', 'v0.1.0', '--repo', 'q2-nova/q2-player', '--draft=false', '--latest'])

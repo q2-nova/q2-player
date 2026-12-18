@@ -235,6 +235,13 @@ async fn run(weak: Weak<Library>, wake: Arc<Notify>) {
         let Some((count, runnable)) = queued(&weak).await else { return };
         if count == 0 || !runnable { continue; }
         let Some(lib) = weak.upgrade() else { return };
+        // Clear any wake stored before `drain` inspects the queue so a
+        // transient failure waits for a new wake or the retry backoff.
+        tokio::select! {
+            biased;
+            () = wake.notified() => {},
+            () = std::future::ready(()) => {},
+        }
         // Detached ownership survives coordinator cancellation until writes and
         // publication finish. No externally exposed handle aborts this task.
         if let Err(error) = crate::rt::io().spawn(async move { drain(lib).await }).await {

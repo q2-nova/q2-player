@@ -2,7 +2,7 @@
 
 These instructions cover the Q2 running stock **V1.32** and the
 [Q2 Nova v0.1.0 release](https://github.com/q2-nova/q2-player/releases/tag/v0.1.0),
-which appears on the device as **V0.10**. If the stable download is unavailable,
+which appears on the device as **V0.14**. If the stable download is unavailable,
 wait for publication. Check the stock version in **System settings → About**.
 
 ## Before you install
@@ -14,7 +14,7 @@ a working computer and card reader. Shanling's current download page lists
 V1.36, so keep your V1.32 ZIP for this recovery procedure.
 [Shanling downloads](https://en.shanling.com/download/150)
 
-## Install V0.10
+## Install V0.14
 
 1. Download `update.tar` and `SHA256SUMS` from the stable release. Check that
    the SHA-256 of `update.tar` matches its entry in `SHA256SUMS`. For example,
@@ -28,7 +28,7 @@ V1.36, so keep your V1.32 ZIP for this recovery procedure.
    the update finishes and the player restarts.
 4. Unplug the USB cable if first boot opens **USB Drive**. If the computer
    mounted the card, eject it in the computer's operating system first.
-   Confirm **Settings → About → OS Version** shows **V0.10**.
+   Confirm **Settings → About → OS Version** shows **V0.14**.
 
 ## First listen from the card
 

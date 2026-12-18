@@ -120,7 +120,8 @@ impl Buf {
     }
 
     fn return_buf(&mut self, mut buf: Vec<u8>) {
-        if buf.capacity() == CHUNK
+        if !self.closed
+            && buf.capacity() == CHUNK
             && self.free.len() < 2
             && self.chunk_cap_bytes() + self.free.iter().map(Vec::capacity).sum::<usize>() + CHUNK <= CAP
         {
@@ -147,6 +148,9 @@ impl Buf {
     }
 
     fn push_chunk(&mut self, data: Vec<u8>, count: usize) {
+        if self.closed {
+            return;
+        }
         if count == 0 {
             self.return_buf(data);
             return;

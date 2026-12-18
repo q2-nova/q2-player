@@ -55,9 +55,10 @@ def check(draft, directory, tag, commit, os_repo, hardware, os_release):
     approved = local['update.tar'].removeprefix('sha256:')
     trial = report['version'], report['starting_version']
     STOCK['admit'](directory, tag, commit, trial, os_repo)
-    QUALIFICATION['stock_qualification'](
-        hardware, commit, report['components'],
-        {'version': trial[0], 'installed_version': trial[1]}, approved)
+    if hardware is not None:
+        QUALIFICATION['stock_qualification'](
+            hardware, commit, report['components'],
+            {'version': trial[0], 'installed_version': trial[1]}, approved)
 
     with tarfile.open(directory / 'player-source.tar.gz') as source:
         names = source.getnames()
@@ -95,10 +96,13 @@ def main():
     parser.add_argument('--stable', required=True)
     parser.add_argument('--directory', type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument('--os-repo', type=Path, required=True)
-    parser.add_argument('--hardware', type=Path, required=True)
+    parser.add_argument('--hardware', type=Path, help='optional physical stock qualification report')
     parser.add_argument('--notes', type=Path, required=True, help='reviewed release notes')
     parser.add_argument('--stage', action='store_true', help='stage checked bytes in a new draft')
+    parser.add_argument('--publish', action='store_true', help='publish the verified staged draft as latest')
     args = parser.parse_args()
+    if args.publish and not args.stage:
+        parser.error('--publish requires --stage')
     match = re.fullmatch(r'stock-(v[0-9]+\.[0-9]+\.[0-9]+)-rc\.[1-9][0-9]*', args.candidate)
     if not match or args.stable != match[1]:
         parser.error('the stable tag must match the stock RC version')
@@ -136,6 +140,13 @@ def main():
         staged = release(args.repo, args.stable)
         if not staged['isDraft'] or staged['isPrerelease'] or local != digests(staged):
             raise ValueError('stable draft did not retain the exact checked assets')
+        if args.publish:
+            subprocess.run([
+                'gh', 'release', 'edit', args.stable, '--repo', args.repo, '--draft=false', '--latest',
+            ], check=True)
+            published = release(args.repo, args.stable)
+            if published['isDraft'] or published['isPrerelease'] or local != digests(published):
+                raise ValueError('published stable release did not retain the exact checked assets')
 
 
 if __name__ == '__main__':

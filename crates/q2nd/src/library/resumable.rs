@@ -36,7 +36,14 @@ pub(super) async fn file(lib:Arc<Library>,path:PathBuf,pinned:Arc<std::fs::File>
     loop {
         if cancel.is_cancelled() {return Err(Error::Cancelled);}
         if retry && (lib.offline_mode() || lib.downloads.is_paused()) {return Err(Error::Suspended(State {validator,offset}));}
-        let opening=fetch(offset,validator.as_ref().map(|v|v.etag.clone()));tokio::pin!(opening);
+        let priority = transfer_io::playback_priority(lib.clone());
+        let tag = validator.as_ref().map(|v| v.etag.clone());
+        let fetch_once = fetch.clone();
+        let opening = async move {
+            priority().await;
+            fetch_once(offset, tag).await
+        };
+        tokio::pin!(opening);
         let response=loop {
             let changed=lib.downloads.changed();tokio::pin!(changed);changed.as_mut().enable();
             if retry && (lib.offline_mode() || lib.downloads.is_paused()) {break None;}

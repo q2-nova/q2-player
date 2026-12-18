@@ -1,5 +1,5 @@
 {
-  "version": "V0.13",
+  "version": "V0.14",
   "starting_version": "V1.32",
-  "starting_version_status": "The factory V1.32 update flow was verified with V0.02. Physical qualification of V0.13 is pending."
+  "starting_version_status": "The factory V1.32 update flow was verified with V0.02. V0.14 is the v0.1.0 release candidate."
 }

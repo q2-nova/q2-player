@@ -1041,10 +1041,15 @@ impl Library {
 
     /// Writes into an exclusively created download file, preserving its owner.
     async fn fetch_download_file_async(self: &Arc<Self>, client: &Arc<Client>, req: &Request, output: transfer_io::FileOutput, progress: Arc<Progress>, cancel: Arc<transfer_io::Cancel>, storage: Option<Arc<mix_space::Ticket>>) -> Result<u64, LibError> {
+        let priority = transfer_io::playback_priority(self.clone());
         let response=tokio::select! {
             biased;
             ()=cancel.cancelled()=>Err(LibError::Offline),
-            response=client.open_async(req,0)=>self.download_response_async(client.clone(),response).await,
+            response=async {
+                priority().await;
+                let response=client.open_async(req,0).await;
+                self.download_response_async(client.clone(),response).await
+            }=>response,
         };
         let response=match response {
             Ok(response)=>response,

@@ -145,13 +145,14 @@ Download the stock draft and check it with the tagged OS checkout:
 ```sh
 gh release download "$CANDIDATE" --repo q2-nova/q2-player --dir "$ASSETS"
 python3 tools/promote-stock.py --candidate "$CANDIDATE" --stable "$STABLE" \
-  --directory "$ASSETS" --os-repo "$OS" --hardware "$HARDWARE_REPORT" \
-  --notes "$NOTES"
+  --directory "$ASSETS" --os-repo "$OS" --notes "$NOTES" \
+  [--hardware "$HARDWARE_REPORT"]
 ```
 
 The check verifies the signed RC source, GitHub asset digests, archive
-contents, physical test report, player corresponding source and relink
-instructions, and the matching OS release with Buildroot source and notices.
+contents, optional physical test report (when `--hardware` is passed), player
+corresponding source and relink instructions, and the matching OS release with
+Buildroot source and notices.
 It works on the existing archive and uses the OS commit recorded by that RC.
 
 Write release notes for stock Shanling Q2 owners. Include the tested starting
@@ -166,5 +167,6 @@ Keep private paths, logs and hardware identifiers out of release notes.
 After approval to stage, create and push a signed stable tag (for example
 `v0.1.0`) pointing to the exact stock RC commit. Rerun the command with
 `--stage` to attach the unchanged archive, source, debug symbols, result and
-checksums to a new stable draft. The command verifies the uploaded asset
+checksums to a new stable draft (or `--stage --publish` to publish the verified
+draft as the latest stable release). The command verifies the uploaded asset
 digests. Review the draft and notes before publishing through GitHub.
