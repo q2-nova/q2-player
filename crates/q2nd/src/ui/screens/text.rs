@@ -222,6 +222,10 @@ impl Screen for TextEntry {
         self.title.clone()
     }
 
+    fn immediate_center(&self) -> bool {
+        true
+    }
+
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match self.edit(ev) {
             Edit::Done => self.on_done.as_ref().map_or(Action::None, |handler| handler(self.text.trim().to_string(), ctx)),

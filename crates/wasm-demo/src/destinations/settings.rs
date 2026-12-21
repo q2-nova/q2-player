@@ -218,6 +218,11 @@ pub(super) fn rows(page: Page, ctx: &Ctx) -> Vec<Row> {
             }),
             link("Selection Color", "Selection Color").value(ctx.accent.label()),
             set("Time in Title", 35).value(on_off(ctx.demo.clock_in_title)),
+            set("Hold Return", 37).value(if selected(ctx, "Hold Return", 0) == 0 {
+                "Home"
+            } else {
+                "Now Playing"
+            }),
         ],
         Connections => vec![
             Row::link("Wi-Fi", Dest::Wifi).value(wifi_status(ctx)),
@@ -349,6 +354,7 @@ pub(super) fn command(page: Page, cmd: u32, ctx: &mut Ctx) -> Action {
                 Action::None
             }
             36 => flip(ctx, "Night Warmth", false),
+            37 => flip(ctx, "Hold Return", false),
             _ => Action::None,
         },
         Page::Connections if cmd == 50 => {

@@ -349,8 +349,8 @@ impl Default for Storage {
     }
 }
 
-mod appearance;
-pub use appearance::{Accent, Look, RatingControls};
+pub mod appearance;
+pub use appearance::{Accent, HoldReturn, Look, RatingControls};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -374,6 +374,8 @@ pub struct Display {
     pub clicker: bool,
     /// Allow taps on the lit hardware display.
     pub touchscreen: bool,
+    /// Destination of holding Return from screens other than Home.
+    pub hold_return: appearance::HoldReturn,
     /// POSIX TZ string or IANA name, e.g. `Europe/London`.
     pub timezone: String,
 }
@@ -390,6 +392,7 @@ impl Default for Display {
             clock_in_title: false,
             clicker: true,
             touchscreen: false,
+            hold_return: appearance::HoldReturn::Home,
             clock_24h: false,
             timezone: String::new(),
         }

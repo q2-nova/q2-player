@@ -119,11 +119,15 @@ impl Session {
             }
         }
         if !requests.is_empty() {
-            self.transport(Transport::Pause);
-            while self.stack.len() > 1 {
-                self.stack.pop();
+            if requests.iter().all(|r| matches!(r, crate::ui::Request::ScreenOff)) {
+                self.show_notice("Screen off is simulated".into());
+            } else {
+                self.transport(Transport::Pause);
+                while self.stack.len() > 1 {
+                    self.stack.pop();
+                }
+                self.show_notice("Power controls are simulated".into());
             }
-            self.show_notice("Power controls are simulated".into());
         }
         result
     }
@@ -134,8 +138,23 @@ impl Session {
             4 => self.transport(Transport::PlayPause),
             5 => self.skip(false),
             6 => self.skip(true),
-            9 if self.stack.last().is_some_and(|s| s.is_now_playing()) => self.apply(Action::Pop),
-            9 if self.status.current().is_some() => self.apply(Action::NowPlaying),
+            9 => {
+                let hold_return_home = self.demo.values.get("Hold Return").copied().unwrap_or(0) == 0;
+                if self.stack.len() <= 1 {
+                    if self.status.current().is_some() {
+                        self.apply(Action::NowPlaying);
+                    }
+                } else if hold_return_home {
+                    while self.stack.len() > 1 {
+                        self.stack.pop();
+                    }
+                    self.with_top(|s, ctx| s.enter(ctx));
+                } else if self.stack.last().is_some_and(|s| s.is_now_playing()) {
+                    self.apply(Action::Pop);
+                } else if self.status.current().is_some() {
+                    self.apply(Action::NowPlaying);
+                }
+            }
             _ => {
                 let event = match code {
                     0 => Event::Scroll(-1),

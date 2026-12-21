@@ -48,3 +48,21 @@ pub enum Look {
     Classic,
     Dark,
 }
+
+/// Destination of holding Return from any screen other than Home (Q2-Pod pattern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HoldReturn {
+    #[default]
+    Home,
+    NowPlaying,
+}
+
+impl HoldReturn {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::NowPlaying => "Now Playing",
+        }
+    }
+}

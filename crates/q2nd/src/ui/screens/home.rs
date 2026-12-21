@@ -176,6 +176,11 @@ impl Screen for Home {
         "Q2".into()
     }
 
+    fn enter_initial(&mut self, ctx: &mut Ctx) {
+        let rows = self.rows(ctx);
+        self.list.set_rows(rows);
+    }
+
     fn enter(&mut self, ctx: &mut Ctx) {
         let rows = self.rows(ctx);
         self.list.set_rows(rows);
@@ -205,6 +210,10 @@ impl Screen for Home {
             // Hold the centre on the main menu: the power menu.
             Event::CenterLong => {
                 let menu = super::popup::Popup::new("Power")
+                    .add("Screen Off", |ctx| {
+                        ctx.requests.push(Request::ScreenOff);
+                        Action::None
+                    })
                     .add("Sleep", |ctx| {
                         log::info!("sleep requested from the Power menu");
                         ctx.requests.push(Request::Sleep);
@@ -216,7 +225,14 @@ impl Screen for Home {
                     });
                 Action::Push(Box::new(menu))
             }
-            Event::Back => Action::Stay,
+            // Return on Home jumps to Now Playing when something is loaded (Q2-Pod pattern).
+            Event::Back => {
+                if ctx.status.current().is_some() {
+                    Action::NowPlaying
+                } else {
+                    Action::Stay
+                }
+            }
             _ => Action::None,
         }
     }

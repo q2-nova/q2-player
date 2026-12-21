@@ -76,6 +76,10 @@ enum Mode {
     /// The rating chosen, 0-5.
     Rate(u8),
     Heart(bool),
+    Shuffle(bool),
+    Repeat(Repeat),
+    /// Index into `options::AUTO_SLEEP_DURATIONS`, plus the index at mode entry.
+    SleepTimer { index: usize, initial: usize },
 }
 
 pub struct NowPlaying {
@@ -158,10 +162,35 @@ impl NowPlaying {
                     }
                 }
             }
+            Mode::Shuffle(on) => {
+                if on != ctx.status.shuffle {
+                    ctx.player.send(Cmd::SetShuffle(on));
+                }
+            }
+            Mode::Repeat(r) => {
+                if r != ctx.status.repeat {
+                    ctx.player.send(Cmd::SetRepeat(r));
+                }
+            }
+            Mode::SleepTimer { index, initial } => {
+                if index != initial {
+                    let minutes = crate::config::options::AUTO_SLEEP_DURATIONS[index];
+                    ctx.set_sleep_timer_minutes(minutes);
+                }
+            }
             _ => {}
         }
         self.mode = Mode::Volume;
         self.scrub_wheel.reset();
+    }
+
+    fn sleep_timer_mode(ctx: &Ctx) -> Mode {
+        let current = ctx.sleep_timer_minutes();
+        let index = crate::config::options::AUTO_SLEEP_DURATIONS
+            .iter()
+            .position(|&m| m == current)
+            .unwrap_or(0);
+        Mode::SleepTimer { index, initial: index }
     }
 
     fn menu(&self, ctx: &mut Ctx) -> Popup {
@@ -276,6 +305,10 @@ impl Screen for NowPlaying {
         true
     }
 
+    fn immediate_center(&self) -> bool {
+        self.mode != Mode::Volume
+    }
+
     fn player_redraw(&self, old: &crate::audio::player::Status, next: &crate::audio::player::Status, volume_visible: bool) -> bool {
         // Keep transport acknowledgements and visible metadata immediate. Only
         // ordinary progress is paced by the visible-seconds requirement.
@@ -290,7 +323,8 @@ impl Screen for NowPlaying {
             Mode::Scrub { .. } => return true,
             Mode::Volume if !volume_visible => {}
             // These controls replace the progress bar and its time labels.
-            Mode::Volume | Mode::Rate(_) | Mode::Heart(_) | Mode::Speed => return false,
+            Mode::Volume | Mode::Rate(_) | Mode::Heart(_) | Mode::Speed
+            | Mode::Shuffle(_) | Mode::Repeat(_) | Mode::SleepTimer { .. } => return false,
         }
         if next.current().is_some_and(|song| song.radio_url.is_some()) { return false; }
         old.position_ms / 1000 != next.position_ms / 1000
@@ -319,15 +353,34 @@ impl Screen for NowPlaying {
                     }
                     Mode::Heart(on) => { if t != 0 { *on = t > 0; } }
                     Mode::Rate(r) => *r = (*r as i32 + t).clamp(0, 5) as u8,
+                    Mode::Shuffle(on) => { if t != 0 { *on = t > 0; } }
+                    Mode::Repeat(r) => {
+                        let order = [Repeat::Off, Repeat::All, Repeat::One];
+                        let cur = order.iter().position(|x| x == r).unwrap_or(0) as i32;
+                        *r = order[(cur + t).clamp(0, 2) as usize];
+                    }
+                    Mode::SleepTimer { index, .. } => {
+                        let max = (crate::config::options::AUTO_SLEEP_DURATIONS.len() - 1) as i32;
+                        *index = (*index as i32 + t).clamp(0, max) as usize;
+                    }
                     Mode::Speed => { self.speed.borrow_mut().event(Event::Scroll(t), ctx); }
                     Mode::Volume => {}
                 }
                 if matches!(self.mode, Mode::Scrub { .. }) { self.scrub(ctx, None, true); }
                 Action::None
             }
-            // Spoken titles use speed after seeking; music keeps rating controls.
+            // Spoken titles use speed after seeking; music cycles rating, shuffle,
+            // repeat and sleep timer; live radio cycles sleep timer.
             Event::WheelEnd => { self.scrub_wheel.reset(); Action::None }
-            Event::Center if song.radio_url.is_some() => Action::Stay,
+            Event::Center if song.radio_url.is_some() => {
+                self.scrub_wheel.reset();
+                self.touched = ctx.now;
+                self.mode = match self.mode {
+                    Mode::Volume => Self::sleep_timer_mode(ctx),
+                    _ => { self.finish(ctx); Mode::Volume }
+                };
+                Action::None
+            }
             Event::Center => {
                 self.scrub_wheel.reset();
                 self.touched = ctx.now;
@@ -345,9 +398,21 @@ impl Screen for NowPlaying {
                     Mode::Rate(_) => {
                         self.finish(ctx);
                         if ctx.config.display.rating_controls == crate::config::RatingControls::Both { Mode::Heart(ctx.lib.loved(&song)) }
-                        else { Mode::Volume }
+                        else { Mode::Shuffle(ctx.status.shuffle) }
                     }
-                    Mode::Heart(_) | Mode::Speed => { self.finish(ctx); Mode::Volume }
+                    Mode::Heart(_) => {
+                        self.finish(ctx);
+                        Mode::Shuffle(ctx.status.shuffle)
+                    }
+                    Mode::Shuffle(_) => {
+                        self.finish(ctx);
+                        Mode::Repeat(ctx.status.repeat)
+                    }
+                    Mode::Repeat(_) => {
+                        self.finish(ctx);
+                        Self::sleep_timer_mode(ctx)
+                    }
+                    Mode::SleepTimer { .. } | Mode::Speed => { self.finish(ctx); Mode::Volume }
                 };
                 Action::None
             }
@@ -508,6 +573,27 @@ impl Screen for NowPlaying {
                     icons::star(d.c, x, (top + BAR_Y + 4) as f32, 11.0, i < r, th.text);
                 }
                 d.fonts.draw_centered(d.c, "Rating", cx, top + TIME_Y + 4, 13, Weight::Bold, th.muted);
+            }
+            Mode::Shuffle(on) => {
+                let cx = WIDTH / 2;
+                icons::shuffle(d.c, (cx - 10) as f32, (top + BAR_Y - 6) as f32, 20.0, if on { th.text } else { th.muted });
+                d.fonts.draw_centered(d.c, if on { "Shuffle: Songs" } else { "Shuffle: Off" }, cx, top + TIME_Y + 4, 13, Weight::Bold, th.text);
+            }
+            Mode::Repeat(r) => {
+                let cx = WIDTH / 2;
+                icons::repeat(d.c, (cx - 10) as f32, (top + BAR_Y - 6) as f32, 20.0, r == Repeat::One, if r != Repeat::Off { th.text } else { th.muted });
+                let label = match r { Repeat::Off => "Repeat: Off", Repeat::All => "Repeat: All", Repeat::One => "Repeat: One" };
+                d.fonts.draw_centered(d.c, label, cx, top + TIME_Y + 4, 13, Weight::Bold, th.text);
+            }
+            Mode::SleepTimer { index, .. } => {
+                let cx = WIDTH / 2;
+                let mins = crate::config::options::AUTO_SLEEP_DURATIONS[index];
+                let label = if mins == 0 {
+                    "Sleep Timer: Off".to_string()
+                } else {
+                    format!("Sleep Timer: {}", crate::config::options::minutes_label(u32::from(mins)))
+                };
+                d.fonts.draw_centered(d.c, &label, cx, top + BAR_Y + 2, 15, Weight::Bold, th.text);
             }
             Mode::Scrub { pos, .. } => {
                 progress_bar(d.c, &th, bar, pos, dur);

@@ -95,16 +95,31 @@ On Now Playing, Center cycles the wheel's target:
 
 | Content | Cycle |
 | --- | --- |
-| Music, Song Ratings = Stars | Volume → Seek → Stars → Volume |
-| Music, Song Ratings = Hearts | Volume → Seek → Heart → Volume |
-| Music, Song Ratings = Both | Volume → Seek → Stars → Heart → Volume |
+| Music, Song Ratings = Stars | Volume → Seek → Stars → Shuffle → Repeat → Sleep Timer → Volume |
+| Music, Song Ratings = Hearts | Volume → Seek → Heart → Shuffle → Repeat → Sleep Timer → Volume |
+| Music, Song Ratings = Both | Volume → Seek → Stars → Heart → Shuffle → Repeat → Sleep Timer → Volume |
 | Books and podcasts | Volume → Seek → Playback Speed → Volume (SPOKEN-001) |
-| Web radio | Volume only |
+| Web radio | Volume → Sleep Timer → Volume |
 
 For a heart, the wheel right loves and left unloves; Center or leaving the
-control commits it. A rating shows at once on screen and is sent to the
-server in the background. The control returns to Volume after 4 s idle.
-Long-Center opens the Now Playing menu. Every menu has Brightness,
-Equalizer and Sleep Timer; music adds Up Next, Shuffle and Repeat
-(SETTINGS-002), books and podcasts put Playback Speed first, and radio adds
-Stations.
+control commits it. Shuffle, Repeat and Sleep Timer apply immediately on wheel
+turn, and Back cancels back to Volume without leaving Now Playing. A rating
+shows at once on screen and is sent to the server in the background. The
+control returns to Volume after 4 s idle. Long-Center opens the Now Playing
+menu. Every menu has Brightness, Equalizer and Sleep Timer; music adds Up
+Next, Shuffle and Repeat (SETTINGS-002), books and podcasts put Playback Speed
+first, and radio adds Stations.
+
+## Return, Home, and screen off
+
+- **Return (short press).** Steps back one screen. On Home (`Q2`), Return
+  opens Now Playing when a queue is loaded.
+- **Hold Return.** From any sub-screen, returns directly to Home (`Q2`) in one
+  step (or toggles Now Playing when **Settings → Display → Hold Return** is
+  set to **Now Playing**). From Home (`Q2`), opens Now Playing when a queue is
+  loaded.
+- **Screen Off.** Double-pressing **Center** blanks the screen immediately
+  without pausing playback (also available in Home's **Hold Center → Screen
+  Off** menu). Text entry and active Now Playing Center-cycle modes deliver
+  Center immediately so rapid taps never blank the screen accidentally. When
+  the screen is dark, Center or Return only wakes it (DISPLAY-004).

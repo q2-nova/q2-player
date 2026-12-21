@@ -13,7 +13,7 @@ their requirements are.
 | --- | --- | --- | --- |
 | Sound | Equalizer, Volume Normalization, Volume Limit, Headphone Power, DAC Filter | `[playback]`, `[playback.eq]` | AUDIO-006, BLUETOOTH-002, EQ-OUTPUT-001; [Equalizer](equalizer.md), [ReplayGain](replaygain.md), [Headphone output](audio.md) |
 | Playback | Auto Sleep Timer, Gapless, Pause on Unplug, Song Ratings; spoken defaults; quality and scrobbling | `[playback]`, `[spoken]`, `[listenbrainz]`, `[lastfm]` | SETTINGS-001, SETTINGS-002, SCROBBLE-002 |
-| Display | Brightness, Backlight Timeout, Night Warmth, Theme, Selection Color, Time in Title | `[display]` | DISPLAY-001, DISPLAY-004 |
+| Display | Brightness, Backlight Timeout, Night Warmth, Theme, Selection Color, Time in Title, Hold Return | `[display]` | DISPLAY-001, DISPLAY-004 |
 | Connections | Wi-Fi, Navidrome Server, Audiobookshelf, Tailscale, Offline Mode, USB Drive when available | `[wifi]`, `[server]`, `[audiobookshelf]`, `[tailscale]` | ABS-001, ABS-004, ABOUT-002, MUSIC-SYNC-001, NETWORK-001, NETWORK-003 |
 | Bluetooth | switch, paired devices, Pair New Device, Preferred Codec | `[bluetooth]` | BLUETOOTH-003; [Bluetooth headphones](bluetooth.md#settings) |
 | Storage | Storage Usage, Offline Mix, Mix Size (while Offline Mix is on), Song Cache Limit, Fetch Ahead, Clear Song Cache… | `[storage]` | STORAGE-002, STORAGE-005, DOWNLOAD-004, UX-010 |

@@ -39,8 +39,9 @@ Back → `Q2`; long Center → `Q2`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Sleep |  | `command 0` | Q2; request Sleep | Q2 | Q2 |
-| Power Off |  | `command 1` | Q2; request PowerOff | Q2 | Q2 |
+| Screen Off |  | `command 0` | Q2; request ScreenOff | Q2 | Q2 |
+| Sleep |  | `command 1` | Q2; request Sleep | Q2 | Q2 |
+| Power Off |  | `command 2` | Q2; request PowerOff | Q2 | Q2 |
 
 ### Q2 → Set Up Server
 
@@ -907,6 +908,7 @@ Back → `Settings`; long Center → `same screen`.
 | Theme | Classic | `command 33` | Display (Theme → Dark) | — | Settings |
 | Selection Color | Blue | `command 32` | Selection Color | — | Display |
 | Time in Title | Off | `command 35` | Display (Time in Title → On) | — | Settings |
+| Hold Return | Home | `command 38` | Display (Hold Return → Now Playing) | — | Settings |
 
 ### Q2 → Settings → Display → Brightness
 
@@ -1383,7 +1385,7 @@ Back → `Q2`; long Center → `same screen`.
 
 Runtime screen: `Q2`; control: `list`; script control settled: `true`.
 
-Back → `Q2` (root stays); long Center → `Power`.
+Back → `Now Playing`; long Center → `Power`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
@@ -1402,8 +1404,9 @@ Back → `Q2`; long Center → `Q2`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Sleep |  | `command 0` | Q2; request Sleep | Q2 | Q2 |
-| Power Off |  | `command 1` | Q2; request PowerOff | Q2 | Q2 |
+| Screen Off |  | `command 0` | Q2; request ScreenOff | Q2 | Now Playing |
+| Sleep |  | `command 1` | Q2; request Sleep | Q2 | Now Playing |
+| Power Off |  | `command 2` | Q2; request PowerOff | Q2 | Now Playing |
 
 ### Q2 → Music
 
@@ -1477,12 +1480,15 @@ State: `Volume`.
 
 Back → `Playlists`; long Center → `Now Playing`.
 
-Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Rate(0) → Volume`.
+Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Rate(0) → Shuffle(false) → Repeat(Off) → SleepTimer { index: 0, initial: 0 } → Volume`.
 
 | Mode after Center | Wheel +1 state | Back state / destination | Long Center destination |
 | --- | --- | --- | --- |
 | `Scrub { pos: 12000, pending: false }` | `Scrub { pos: 13000, pending: true }` | `Volume / Now Playing` | `Now Playing` |
 | `Rate(0)` | `Rate(1)` | `Volume / Now Playing` | `Now Playing` |
+| `Shuffle(false)` | `Shuffle(true)` | `Volume / Now Playing` | `Now Playing` |
+| `Repeat(Off)` | `Repeat(All)` | `Volume / Now Playing` | `Now Playing` |
+| `SleepTimer { index: 0, initial: 0 }` | `SleepTimer { index: 1, initial: 0 }` | `Volume / Now Playing` | `Now Playing` |
 | `Volume` | `Volume` | `ready / Playlists` | `Now Playing` |
 
 ### Q2 → Music → Playlists → long Center → Play → long Center
@@ -2399,6 +2405,7 @@ Back → `Settings`; long Center → `same screen`.
 | Theme | Classic | `command 33` | Display (Theme → Dark) | — | Settings |
 | Selection Color | Blue | `command 32` | Selection Color | — | Display |
 | Time in Title | Off | `command 35` | Display (Time in Title → On) | — | Settings |
+| Hold Return | Home | `command 38` | Display (Hold Return → Now Playing) | — | Settings |
 
 ### Q2 → Settings → Display → Backlight Timeout
 
@@ -2933,12 +2940,15 @@ State: `Volume`.
 
 Back → `Q2`; long Center → `Now Playing`.
 
-Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Heart(false) → Volume`.
+Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Heart(false) → Shuffle(false) → Repeat(Off) → SleepTimer { index: 8, initial: 8 } → Volume`.
 
 | Mode after Center | Wheel +1 state | Back state / destination | Long Center destination |
 | --- | --- | --- | --- |
 | `Scrub { pos: 12000, pending: false }` | `Scrub { pos: 13000, pending: true }` | `Volume / Now Playing` | `Now Playing` |
 | `Heart(false)` | `Heart(true)` | `Volume / Now Playing` | `Now Playing` |
+| `Shuffle(false)` | `Shuffle(true)` | `Volume / Now Playing` | `Now Playing` |
+| `Repeat(Off)` | `Repeat(All)` | `Volume / Now Playing` | `Now Playing` |
+| `SleepTimer { index: 8, initial: 8 }` | `SleepTimer { index: 8, initial: 8 }` | `Volume / Now Playing` | `Now Playing` |
 | `Volume` | `Volume` | ` / Q2` | `Now Playing` |
 
 ### Now Playing shortcut → long Center
@@ -2970,13 +2980,16 @@ State: `Volume`.
 
 Back → `Q2`; long Center → `Now Playing`.
 
-Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Rate(0) → Heart(false) → Volume`.
+Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Rate(0) → Heart(false) → Shuffle(false) → Repeat(Off) → SleepTimer { index: 8, initial: 8 } → Volume`.
 
 | Mode after Center | Wheel +1 state | Back state / destination | Long Center destination |
 | --- | --- | --- | --- |
 | `Scrub { pos: 12000, pending: false }` | `Scrub { pos: 13000, pending: true }` | `Volume / Now Playing` | `Now Playing` |
 | `Rate(0)` | `Rate(1)` | `Volume / Now Playing` | `Now Playing` |
 | `Heart(false)` | `Heart(true)` | `Volume / Now Playing` | `Now Playing` |
+| `Shuffle(false)` | `Shuffle(true)` | `Volume / Now Playing` | `Now Playing` |
+| `Repeat(Off)` | `Repeat(All)` | `Volume / Now Playing` | `Now Playing` |
+| `SleepTimer { index: 8, initial: 8 }` | `SleepTimer { index: 8, initial: 8 }` | `Volume / Now Playing` | `Now Playing` |
 | `Volume` | `Volume` | ` / Q2` | `Now Playing` |
 
 ### Now Playing shortcut → long Center
@@ -3134,10 +3147,11 @@ State: `Volume`.
 
 Back → `Q2`; long Center → `Radio`.
 
-Observed Center-tap cycle: `Volume → Volume`.
+Observed Center-tap cycle: `Volume → SleepTimer { index: 8, initial: 8 } → Volume`.
 
 | Mode after Center | Wheel +1 state | Back state / destination | Long Center destination |
 | --- | --- | --- | --- |
+| `SleepTimer { index: 8, initial: 8 }` | `SleepTimer { index: 8, initial: 8 }` | `Volume / Now Playing` | `Radio` |
 | `Volume` | `Volume` | ` / Q2` | `Radio` |
 
 ### Now Playing shortcut → long Center
@@ -3180,8 +3194,9 @@ Back → `Q2`; long Center → `Q2`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Sleep |  | `command 0` | Q2; request Sleep | Q2 | Q2 |
-| Power Off |  | `command 1` | Q2; request PowerOff | Q2 | Q2 |
+| Screen Off |  | `command 0` | Q2; request ScreenOff | Q2 | Q2 |
+| Sleep |  | `command 1` | Q2; request Sleep | Q2 | Q2 |
+| Power Off |  | `command 2` | Q2; request PowerOff | Q2 | Q2 |
 
 ### Q2 → Music
 
@@ -4307,6 +4322,7 @@ Back → `Settings`; long Center → `same screen`.
 | Theme | Classic | `command 33` | Display (Theme → Dark) | — | Settings |
 | Selection Color | Blue | `command 32` | Selection Color | — | Display |
 | Time in Title | Off | `command 35` | Display (Time in Title → On) | — | Settings |
+| Hold Return | Home | `command 38` | Display (Hold Return → Now Playing) | — | Settings |
 
 ### Q2 → Settings → Display → Brightness
 
@@ -4872,8 +4888,9 @@ Back → `Q2`; long Center → `Q2`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Sleep |  | `command 0` | Q2; request Sleep | Q2 | Q2 |
-| Power Off |  | `command 1` | Q2; request PowerOff | Q2 | Q2 |
+| Screen Off |  | `command 0` | Q2; request ScreenOff | Q2 | Q2 |
+| Sleep |  | `command 1` | Q2; request Sleep | Q2 | Q2 |
+| Power Off |  | `command 2` | Q2; request PowerOff | Q2 | Q2 |
 
 ### Q2 → Music
 
@@ -6633,6 +6650,7 @@ Back → `Settings`; long Center → `same screen`.
 | Theme | Classic | `command 33` | Display (Theme → Dark) | — | Settings |
 | Selection Color | Blue | `command 32` | Selection Color | — | Display |
 | Time in Title | Off | `command 35` | Display (Time in Title → On) | — | Settings |
+| Hold Return | Home | `command 38` | Display (Hold Return → Now Playing) | — | Settings |
 
 ### Q2 → Settings → Display → Brightness
 
@@ -7178,7 +7196,7 @@ Back → `Q2`; long Center → `same screen`.
 
 Runtime screen: `Q2`; control: `list`; script control settled: `true`.
 
-Back → `Q2` (root stays); long Center → `Power`.
+Back → `Now Playing`; long Center → `Power`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
@@ -7197,8 +7215,9 @@ Back → `Q2`; long Center → `Q2`.
 
 | Row | Value | Actual row action | Tap result | Long Center | Back after tap |
 | --- | --- | --- | --- | --- | --- |
-| Sleep |  | `command 0` | Q2; request Sleep | Q2 | Q2 |
-| Power Off |  | `command 1` | Q2; request PowerOff | Q2 | Q2 |
+| Screen Off |  | `command 0` | Q2; request ScreenOff | Q2 | Now Playing |
+| Sleep |  | `command 1` | Q2; request Sleep | Q2 | Now Playing |
+| Power Off |  | `command 2` | Q2; request PowerOff | Q2 | Now Playing |
 
 ### Q2 → Music
 
@@ -7272,12 +7291,15 @@ State: `Volume`.
 
 Back → `Playlists`; long Center → `Now Playing`.
 
-Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Rate(0) → Volume`.
+Observed Center-tap cycle: `Volume → Scrub { pos: 12000, pending: false } → Rate(0) → Shuffle(false) → Repeat(Off) → SleepTimer { index: 8, initial: 8 } → Volume`.
 
 | Mode after Center | Wheel +1 state | Back state / destination | Long Center destination |
 | --- | --- | --- | --- |
 | `Scrub { pos: 12000, pending: false }` | `Scrub { pos: 13000, pending: true }` | `Volume / Now Playing` | `Now Playing` |
 | `Rate(0)` | `Rate(1)` | `Volume / Now Playing` | `Now Playing` |
+| `Shuffle(false)` | `Shuffle(true)` | `Volume / Now Playing` | `Now Playing` |
+| `Repeat(Off)` | `Repeat(All)` | `Volume / Now Playing` | `Now Playing` |
+| `SleepTimer { index: 8, initial: 8 }` | `SleepTimer { index: 8, initial: 8 }` | `Volume / Now Playing` | `Now Playing` |
 | `Volume` | `Volume` | `ready / Playlists` | `Now Playing` |
 
 ### Q2 → Music → Playlists → long Center → Play → long Center
@@ -8194,6 +8216,7 @@ Back → `Settings`; long Center → `same screen`.
 | Theme | Classic | `command 33` | Display (Theme → Dark) | — | Settings |
 | Selection Color | Blue | `command 32` | Selection Color | — | Display |
 | Time in Title | Off | `command 35` | Display (Time in Title → On) | — | Settings |
+| Hold Return | Home | `command 38` | Display (Hold Return → Now Playing) | — | Settings |
 
 ### Q2 → Settings → Display → Backlight Timeout
 
@@ -8793,6 +8816,32 @@ Generated ABS records are parsed by the production client and cache. These offli
 | --- | --- | --- | --- | --- | --- |
 | Books → All Books → Generated Book | 3 | Book Info / BookInfoScreen | Generated Book / Opening (pending) | All Books | Generated Book |
 | Podcasts → Latest Episodes → Generated Episode | 3 | Generated Episode / Opening | Already Opening (direct episode play) | Latest Episodes | Generated Episode |
+
+## Global shortcut, return, and screen-off invariants
+
+Mechanically asserted against the live App event and Raw-key handlers.
+
+| Invariant | Starting surface | Input | Verified outcome |
+| --- | --- | --- | --- |
+| Hold Return from deep Settings (HoldReturn::Home) | Settings → Playback → Skip Forward | `BackLong` | `Q2` (stack depth 1) |
+| Hold Return from Music → Albums (HoldReturn::Home) | Music → Albums | `BackLong` | `Q2` (stack depth 1) |
+| Hold Return from Now Playing popup (HoldReturn::Home) | Now Playing → long Center | `BackLong` | `Q2` (stack depth 1) |
+| Hold Return toggle (HoldReturn::NowPlaying) | Settings → Display | `BackLong` ×2 | `Now Playing` → `Display` |
+| Home Return / Hold Return (loaded vs empty) | `Q2` | `Back` / `BackLong` | `Now Playing` when loaded; stays `Q2` when empty |
+| Double-press Center screen off & wake swallow | `Q2` | `Center` ×2 (60 ms), then `Center` | `screen_on=false` → `true`, stays `Q2` |
+| Double-press Center screen off on Now Playing | `Now Playing` (`Volume`) | `Center` ×2 (60 ms), then `Center` | `screen_on=false` → `true`, stays `Now Playing` |
+| Rapid-tap immunity on TextEntry | `Music → Search` | `Center` ×2 (60 ms) | `screen_on=true`, characters entered immediately |
+| Rapid-tap immunity on Now Playing active cycle | `Now Playing` (`Scrub`) | `Center` ×2 (60 ms) | `screen_on=true`, advances inline modes immediately |
+
+## Long-Center action audit
+
+Common playback controls promoted into single-click Center rotation and Screen Off shortcuts.
+
+| Action | Primary shortcut | Fallback menu |
+| --- | --- | --- |
+| Music Shuffle / Repeat / Sleep Timer | Single-click `Center` cycle on `Now Playing` | `Now Playing → long Center` |
+| Radio Sleep Timer | Single-click `Center` cycle on `Now Playing` | `Now Playing → long Center` |
+| Screen Off | Double-press `Center` anywhere (non-immediate screens) | `Q2 → long Center → Screen Off` |
 
 ## Wi-Fi sign-in
 

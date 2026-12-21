@@ -626,7 +626,7 @@ fn main() {
     };
     log_startup("fonts ready");
 
-    let mut app = App::new(lib.clone(), player.clone(), config, paths, net, tailscale, fonts, tx.clone());
+    let mut app = App::new_startup(lib.clone(), player.clone(), config, paths, net, tailscale, fonts, tx.clone());
     app.hardware = platform.hardware();
     app.headphone_events = platform.headphone_events();
     app.bluetooth = bluetooth;
@@ -640,6 +640,7 @@ fn main() {
             app.presentation_completed();
             ui_runtime.block_on(app.sync_touchscreen(platform.as_mut()));
             log_startup("first frame");
+            app.start_startup_background();
             library::Library::start_background_workers(&lib, prefetch_rx, !cfg!(test));
             if app.config.wifi.enabled {
                 ui_runtime.block_on(app.net.set_enabled_async(true, &app.config.wifi.networks));
@@ -848,6 +849,7 @@ async fn run(app: &mut App, platform: &mut dyn Platform, rx: &mut ui::UiRx, trac
 /// Carries out what a screen asked for; an exit status ends the app.
 async fn request(app: &mut App, platform: &mut dyn Platform, r: Request) -> Option<i32> {
     match r {
+        Request::ScreenOff => app.blank_screen_async(platform, std::time::Instant::now()).await,
         Request::Sleep => app.prepare_power(false),
         Request::PowerOff => app.prepare_power(true),
         Request::EnterPower { off } => {

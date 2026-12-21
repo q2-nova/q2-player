@@ -467,7 +467,8 @@ fn home_power_menu_offers_sleep_and_power_off_only() {
         step(&mut app, Event::CenterLong);
         assert_eq!(title(&app), "Power");
         let menu = app.stack.last().unwrap().1.audit();
-        assert_eq!(menu.rows().len(), 2);
+        assert_eq!(menu.rows().len(), 3);
+        assert!(menu.rows().iter().any(|row| row.title == "Screen Off"));
         assert!(menu.rows().iter().any(|row| row.title == "Sleep"));
         assert!(menu.rows().iter().any(|row| row.title == "Power Off"));
         step(&mut app, Event::Back);
@@ -974,6 +975,7 @@ fn spoken_playback_back_returns_to_the_original_selected_list_after_success_and_
                 token=2;
             }
             if shortcut {
+                app.config.display.hold_return = crate::config::appearance::HoldReturn::NowPlaying;
                 step(&mut app,Event::BackLong);
                 assert!(app.stack.last().unwrap().1.is_now_playing());
                 assert!(app.stack.iter().any(|(id,_)|*id==opening),"pending Opening is below the temporary playback shortcut");

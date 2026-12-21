@@ -5,15 +5,19 @@
 use std::ffi::c_int;
 use super::pcm_backend::Handle;
 use super::pcm_format::{PcmFormat,Quantizer};
+const STATE_OPEN: c_int = 0;
+const STATE_SETUP: c_int = 1;
 const STATE_PREPARED: c_int = 2;
 const STATE_XRUN: c_int = 4;
+const STATE_DRAINING: c_int = 5;
+const STATE_PAUSED: c_int = 6;
 /// The Q2's internal codec playback PCM (the headphone route on mainline).
 pub const INTERNAL_CODEC_PCM: &str = "hw:Q2,0";
 #[cfg(test)]
 pub(crate) const STATE_XRUN_FOR_TESTS: c_int = STATE_XRUN;
 const STATE_SUSPENDED: c_int = 7;
 fn stopped_transport(state: Option<c_int>) -> bool {
-    matches!(state, Some(STATE_PREPARED | STATE_XRUN | STATE_SUSPENDED))
+    matches!(state, Some(STATE_OPEN | STATE_SETUP | STATE_PREPARED | STATE_XRUN | STATE_DRAINING | STATE_PAUSED | STATE_SUSPENDED))
 }
 
 /// The device name of a sink that plays nothing, in real time (headless runs
@@ -582,7 +586,9 @@ impl<'a> Sink<'a> {
         let observed=self.observed_delay(blocking);
         let state=self.transport_state(blocking);
         if stopped_transport(state) {
-            if state!=Some(STATE_PREPARED) {crate::diagnostics::health::audio_error(if state==Some(STATE_XRUN) {libc::EPIPE}else{libc::ESTRPIPE});}
+            if matches!(state, Some(STATE_XRUN | STATE_SUSPENDED)) {
+                crate::diagnostics::health::audio_error(if state==Some(STATE_XRUN) {libc::EPIPE}else{libc::ESTRPIPE});
+            }
             return self.pause_stopped(blocking, observed);
         }
         let before=observed.unwrap_or_else(|_|self.tail.frames(self.channels));
@@ -1061,6 +1067,21 @@ mod format_tests {
                 assert_eq!(sink.captured_fake_pcm(),&[5,10,15,20,25,30,35,40]);
             }
             assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed),0);
+        }
+    }
+
+    #[test]
+    fn non_running_alsa_states_pause_cleanly_without_latching_pause_fault() {
+        let blocking = crate::rt::Blocking::dedicated_thread();
+        for state in [super::STATE_OPEN, super::STATE_SETUP, super::STATE_PREPARED,
+                      super::STATE_XRUN, super::STATE_DRAINING, super::STATE_PAUSED, super::STATE_SUSPENDED] {
+            let (mut sink, calls) = prepared_sink(&blocking);
+            sink.pcm_state_fixture = Some((state, calls.clone()));
+            sink.script_pause_code(-libc::EBADFD);
+            assert!(sink.pause(&blocking, true).unwrap(), "state={state}");
+            assert!(!sink.pause_fault_pending(), "state={state}");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "state={state}");
+            assert_eq!(sink.retained(&blocking).unwrap().samples, vec![10,20,30,40,50,60,70,80]);
         }
     }
 

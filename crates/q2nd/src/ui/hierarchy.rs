@@ -62,6 +62,7 @@ fn effects(app: &App) -> String {
         observed.push(match request {
             Request::EnterPower { off } => format!("enter power off={off}"),
             Request::Sleep => "request Sleep".into(), Request::PowerOff => "request PowerOff".into(),
+            Request::ScreenOff => "request ScreenOff".into(),
             Request::Restart => "request Restart".into(),
             Request::RestartReady => "restart storage complete".into(),
             Request::UsbDrive => "request UsbDrive".into(), Request::SetBrightness(value) => format!("request Brightness {value}"),
@@ -353,6 +354,10 @@ fn reset(app: &mut App, scenario: &Scenario, path: &[Event]) {
     app.spoken_speed = std::rc::Rc::new(std::cell::RefCell::new(screens::spoken::PlaybackSpeed::current()));
     app.pending.clear();
     app.toast = None;
+    app.screen_on = true;
+    app.pending_center = None;
+    app.pending_center_second = false;
+    app.wake_swallow = false;
     app.status = Status::default();
     app.status.queue = Arc::new(scenario.song.clone().into_iter().collect());
     app.status.index = 0;
@@ -477,7 +482,7 @@ fn walk(app: &mut App, scenario: &Scenario, path: Vec<Event>, route: String,
         let mut taps = path.clone();
         let mut states = vec![current.state.clone()];
         let mut controls = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..10 {
             taps.push(Event::Center); reset(app, scenario, &taps);
             let state = surface(app).state;
             states.push(state.clone());
@@ -486,11 +491,17 @@ fn walk(app: &mut App, scenario: &Scenario, path: Vec<Event>, route: String,
             reset(app, scenario, &taps);
             step(app, Event::Back);
             let back = format!("{} / {}", surface(app).state, top(app));
+            if state != current.state {
+                assert_eq!(back, format!("{} / Now Playing", current.state),
+                    "Back from active Now Playing inline mode must cancel to Volume");
+            }
             reset(app, scenario, &taps);
             step(app, Event::CenterLong);
             controls.push(format!("| `{}` | `{}` | `{}` | `{}` |", state, wheel, back, top(app)));
             if state == current.state { break; }
         }
+        assert_eq!(states.last().unwrap(), &current.state,
+            "Now Playing Center-tap cycle must be bounded and return to initial mode");
         output.push_str(&format!("\nObserved Center-tap cycle: `{}`.\n", states.join(" → ")));
         output.push_str("\n| Mode after Center | Wheel +1 state | Back state / destination | Long Center destination |\n| --- | --- | --- | --- |\n");
         output.push_str(&controls.join("\n"));
@@ -669,6 +680,132 @@ Source includes Center-speed controls.\n");
         assert_eq!(returned.rows[returned.selected].title, *labels.last().unwrap());
 
     }
+    // Mechanical UX invariants: global Return/Home shortcuts, double-press Center screen off,
+    // rapid-tap immunity on immediate_center screens, and Long-Center action reduction audit.
+    output.push_str("\n## Global shortcut, return, and screen-off invariants\n\nMechanically asserted against the live App event and Raw-key handlers.\n\n| Invariant | Starting surface | Input | Verified outcome |\n| --- | --- | --- | --- |\n");
+    let music_ctx = &scenarios()[1];
+    for (desc, labels) in [
+        ("Hold Return from deep Settings", vec!["Settings", "Playback", "Skip Forward"]),
+        ("Hold Return from Music → Albums", vec!["Music", "Albums"]),
+    ] {
+        journey(&mut app, music_ctx, &labels);
+        assert!(app.stack.len() > 2, "{desc} starts deep in the stack");
+        step(&mut app, Event::BackLong);
+        assert_eq!(top(&app), "Q2", "{desc} returns to Q2 in one step");
+        assert_eq!(app.stack.len(), 1, "{desc} clears stack to root");
+        output.push_str(&format!("| {desc} (HoldReturn::Home) | {} | `BackLong` | `Q2` (stack depth 1) |\n", labels.join(" → ")));
+    }
+    reset(&mut app, music_ctx, &[Event::BackLong]);
+    assert_eq!(top(&app), "Now Playing");
+    step(&mut app, Event::CenterLong);
+    assert!(app.stack.len() > 2, "Now Playing popup sits above Now Playing");
+    step(&mut app, Event::BackLong);
+    assert_eq!(top(&app), "Q2");
+    assert_eq!(app.stack.len(), 1);
+    output.push_str("| Hold Return from Now Playing popup (HoldReturn::Home) | Now Playing → long Center | `BackLong` | `Q2` (stack depth 1) |\n");
+
+    // HoldReturn::NowPlaying legacy toggle mode
+    journey(&mut app, music_ctx, &["Settings", "Display"]);
+    app.config.display.hold_return = crate::config::appearance::HoldReturn::NowPlaying;
+    step(&mut app, Event::BackLong);
+    assert_eq!(top(&app), "Now Playing");
+    step(&mut app, Event::BackLong);
+    assert_eq!(top(&app), "Display");
+    output.push_str("| Hold Return toggle (HoldReturn::NowPlaying) | Settings → Display | `BackLong` ×2 | `Now Playing` → `Display` |\n");
+
+    // Q2-Pod Home shortcuts: Back and BackLong open Now Playing when loaded, stay on Q2 when empty.
+    reset(&mut app, music_ctx, &[]);
+    step(&mut app, Event::Back);
+    assert_eq!(top(&app), "Now Playing");
+    reset(&mut app, music_ctx, &[]);
+    step(&mut app, Event::BackLong);
+    assert_eq!(top(&app), "Now Playing");
+    reset(&mut app, &scenarios()[0], &[]);
+    step(&mut app, Event::Back);
+    assert_eq!(top(&app), "Q2");
+    step(&mut app, Event::BackLong);
+    assert_eq!(top(&app), "Q2");
+    output.push_str("| Home Return / Hold Return (loaded vs empty) | `Q2` | `Back` / `BackLong` | `Now Playing` when loaded; stays `Q2` when empty |\n");
+
+    // Double-press Center blanks screen immediately without altering stack or playback, and wake swallows tap.
+    let double_tap = |app: &mut App, t0: Instant| {
+        let mut p = crate::platform::Headless { last: None };
+        for (dt, down) in [(0, true), (20, false), (60, true), (80, false)] {
+            app.handle(UiMsg::TimedInput {
+                raw: crate::input::Raw::Key { key: crate::input::Key::Center, down },
+                received: t0 + Duration::from_millis(dt),
+            }, &mut p);
+        }
+    };
+    let single_tap = |app: &mut App, t0: Instant| {
+        let mut p = crate::platform::Headless { last: None };
+        for (dt, down) in [(0, true), (20, false)] {
+            app.handle(UiMsg::TimedInput {
+                raw: crate::input::Raw::Key { key: crate::input::Key::Center, down },
+                received: t0 + Duration::from_millis(dt),
+            }, &mut p);
+        }
+    };
+    let base_t = Instant::now();
+    reset(&mut app, music_ctx, &[]);
+    double_tap(&mut app, base_t);
+    assert!(!app.screen_on, "double-press Center on Q2 blanks screen");
+    assert_eq!(top(&app), "Q2", "double-press Center on Q2 does not push/pop");
+    single_tap(&mut app, base_t + Duration::from_millis(300));
+    assert!(app.screen_on, "single Center wakes dark screen");
+    assert_eq!(top(&app), "Q2", "wake tap is swallowed (DISPLAY-004)");
+    output.push_str("| Double-press Center screen off & wake swallow | `Q2` | `Center` ×2 (60 ms), then `Center` | `screen_on=false` → `true`, stays `Q2` |\n");
+
+    reset(&mut app, music_ctx, &[Event::BackLong]);
+    assert_eq!(top(&app), "Now Playing");
+    double_tap(&mut app, base_t + Duration::from_millis(600));
+    assert!(!app.screen_on, "double-press Center on Now Playing Volume blanks screen");
+    assert_eq!(top(&app), "Now Playing");
+    single_tap(&mut app, base_t + Duration::from_millis(900));
+    assert!(app.screen_on);
+    assert_eq!(top(&app), "Now Playing");
+    output.push_str("| Double-press Center screen off on Now Playing | `Now Playing` (`Volume`) | `Center` ×2 (60 ms), then `Center` | `screen_on=false` → `true`, stays `Now Playing` |\n");
+
+    // Rapid-tap immunity on immediate_center() screens: TextEntry (Search) & Now Playing active cycle.
+    journey(&mut app, music_ctx, &["Music", "Search"]);
+    assert_eq!(surface(&app).kind, "TextEntry");
+    double_tap(&mut app, base_t + Duration::from_millis(1200));
+    assert!(app.screen_on, "rapid Center taps in TextEntry must never blank the screen");
+    output.push_str("| Rapid-tap immunity on TextEntry | `Music → Search` | `Center` ×2 (60 ms) | `screen_on=true`, characters entered immediately |\n");
+
+    reset(&mut app, music_ctx, &[Event::BackLong, Event::Center]);
+    assert_ne!(surface(&app).state, "Volume");
+    double_tap(&mut app, base_t + Duration::from_millis(1500));
+    assert!(app.screen_on, "rapid Center taps in Now Playing active cycle must never blank the screen");
+    output.push_str("| Rapid-tap immunity on Now Playing active cycle | `Now Playing` (`Scrub`) | `Center` ×2 (60 ms) | `screen_on=true`, advances inline modes immediately |\n");
+
+    // Long-Center action audit: verify promoted actions are reachable via single-click Center.
+    output.push_str("\n## Long-Center action audit\n\nCommon playback controls promoted into single-click Center rotation and Screen Off shortcuts.\n\n| Action | Primary shortcut | Fallback menu |\n| --- | --- | --- |\n");
+    for (label, scenario_idx, expected_substrings) in [
+        ("Music Shuffle / Repeat / Sleep Timer", 1, &["Shuffle", "Repeat", "Sleep"][..]),
+        ("Radio Sleep Timer", 6, &["Sleep"][..]),
+    ] {
+        let sc = &scenarios()[scenario_idx];
+        let mut taps = vec![Event::BackLong];
+        let mut cycle_states = Vec::new();
+        for _ in 0..10 {
+            taps.push(Event::Center);
+            reset(&mut app, sc, &taps);
+            let s = surface(&app).state;
+            cycle_states.push(s.clone());
+            if s == "Volume" { break; }
+        }
+        for needle in expected_substrings {
+            assert!(cycle_states.iter().any(|s| s.contains(needle)),
+                "{label}: expected inline Center mode containing {needle:?}, got {cycle_states:?}");
+        }
+        output.push_str(&format!("| {label} | Single-click `Center` cycle on `Now Playing` | `Now Playing → long Center` |\n"));
+    }
+    reset(&mut app, music_ctx, &[Event::CenterLong]);
+    assert!(surface(&app).rows.iter().any(|r| r.title == "Screen Off"),
+        "Home long-Center Power popup must include Screen Off");
+    output.push_str("| Screen Off | Double-press `Center` anywhere (non-immediate screens) | `Q2 → long Center → Screen Off` |\n");
+
     reset(&mut app, &scenarios()[0], &[]);
     portal_fixtures(&mut app, &mut output);
     app.player.shutdown();

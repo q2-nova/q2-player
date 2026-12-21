@@ -76,6 +76,7 @@ pub enum Action {
 }
 
 pub enum Request {
+    ScreenOff,
     Sleep,
     PowerOff,
 }
@@ -132,6 +133,21 @@ impl Ctx<'_> {
     }
 
     pub fn music_action(&mut self, _: (), _notice: Option<String>) {}
+
+    pub fn sleep_timer_minutes(&self) -> u16 {
+        if self.sleep_timer.is_none() {
+            return 0;
+        }
+        let secs = self.demo.sleep_period.map_or(0, |d| d.as_secs());
+        (secs / 60).min(u64::from(u16::MAX)) as u16
+    }
+
+    pub fn set_sleep_timer_minutes(&mut self, minutes: u16) {
+        let period = (minutes != 0).then(|| Duration::from_secs(u64::from(minutes) * 60));
+        *self.sleep_fading = false;
+        self.demo.sleep_period = period;
+        *self.sleep_timer = period.map(|p| self.now + p);
+    }
 }
 
 pub struct Draw<'a> {
@@ -184,6 +200,9 @@ pub trait Screen {
     fn is_now_playing(&self) -> bool {
         false
     }
+    fn immediate_center(&self) -> bool {
+        false
+    }
     fn is_overlay(&self) -> bool {
         false
     }
@@ -191,6 +210,9 @@ pub trait Screen {
         false
     }
     fn enter(&mut self, _ctx: &mut Ctx) {}
+    fn enter_initial(&mut self, ctx: &mut Ctx) {
+        self.enter(ctx);
+    }
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action;
     fn loaded(&mut self, _token: u64, _data: Box<dyn Any + Send>, _ctx: &mut Ctx) {}
     fn refresh(&mut self, _ev: &LibEvent, _ctx: &mut Ctx) {}

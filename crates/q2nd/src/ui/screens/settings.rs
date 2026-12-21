@@ -76,6 +76,7 @@ const ACCENT: u32 = 32;
 const LOOK: u32 = 33;
 const CLOCK24: u32 = 34;
 const CLOCK_IN_TITLE: u32 = 35;
+const HOLD_RETURN: u32 = 38;
 const SLEEP: u32 = 40;
 const CLICKER: u32 = 41;
 const TOUCHSCREEN: u32 = 42;
@@ -272,6 +273,7 @@ impl Settings {
                 set("Theme", LOOK, if c.display.look == Look::Classic { "Classic" } else { "Dark" }.into()),
                 choice("Selection Color", ACCENT, c.display.accent.label().into()),
                 set("Time in Title", CLOCK_IN_TITLE, on_off(c.display.clock_in_title).into()),
+                set("Hold Return", HOLD_RETURN, c.display.hold_return.label().into()),
             ],
             Page::Connections => {
                 let mut rows = vec![
@@ -390,6 +392,14 @@ impl Settings {
             LOOK => c.display.look = if c.display.look == Look::Classic { Look::Dark } else { Look::Classic },
             CLOCK24 => c.display.clock_24h = !c.display.clock_24h,
             CLOCK_IN_TITLE => c.display.clock_in_title = !c.display.clock_in_title,
+            HOLD_RETURN => {
+                use crate::config::appearance::HoldReturn;
+                c.display.hold_return = if c.display.hold_return == HoldReturn::Home {
+                    HoldReturn::NowPlaying
+                } else {
+                    HoldReturn::Home
+                };
+            }
             CLICKER => c.display.clicker = !c.display.clicker,
             TOUCHSCREEN if ctx.hardware.touchscreen => {
                 c.display.touchscreen = !c.display.touchscreen;

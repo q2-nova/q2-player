@@ -309,6 +309,7 @@ pub struct Ctx<'a> {
 /// Things only the app can do, asked for by screens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
+    ScreenOff,
     Sleep,
     EnterPower { off: bool },
     PowerOff,
@@ -400,6 +401,22 @@ impl Ctx<'_> {
         else if !matches!(crate::ux::pending_audio(), Some(crate::ux::Journey::ShuffleSongs | crate::ux::Journey::ShuffleAlbums)) { crate::ux::begin(crate::ux::Journey::PlayMusic); }
         self.player.send(Cmd::Play { songs, index, shuffle });
     }
+
+    pub fn sleep_timer_minutes(&self) -> u16 {
+        if self.sleep_timer.is_none() {
+            return 0;
+        }
+        let secs = self.sleep_timer_period.map_or(0, |d| d.as_secs());
+        (secs / 60).min(u64::from(u16::MAX)) as u16
+    }
+
+    pub fn set_sleep_timer_minutes(&mut self, minutes: u16) {
+        let period = (minutes != 0).then(|| Duration::from_secs(u64::from(minutes) * 60));
+        *self.sleep_fading = false;
+        *self.sleep_timer_period = period;
+        *self.sleep_timer = period.map(|p| self.now + p);
+        self.player.send(Cmd::SetSleepTimer { deadline: *self.sleep_timer });
+    }
 }
 
 /// What screens draw with.
@@ -453,6 +470,8 @@ pub trait Screen {
     fn title(&self) -> String;
     /// Called when the screen first shows, and again when returned to.
     fn enter(&mut self, _ctx: &mut Ctx) {}
+    /// Called before the first KMS frame during deferred startup; defaults to `enter`.
+    fn enter_initial(&mut self, ctx: &mut Ctx) { self.enter(ctx); }
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action;
     /// Whether the coordinates land on an action in the last drawn screen.
     fn clickable(&self, _x: i32, _y: i32) -> bool { false }
@@ -497,6 +516,11 @@ pub trait Screen {
     fn is_now_playing(&self) -> bool {
         false
     }
+    /// Screens where rapid Center taps are normal (text entry, active Now Playing
+    /// control rotation) dispatch Center immediately without waiting for double-press.
+    fn immediate_center(&self) -> bool {
+        false
+    }
     fn player_redraw(&self, _old: &Status, _next: &Status, _volume_visible: bool) -> bool { false }
     /// Optional pitch for the current selection, sampled after navigation.
     fn click_frequency(&self) -> Option<u16> { None }
@@ -508,6 +532,8 @@ const VOLUME_TIME: Duration = Duration::from_millis(1500);
 const CONFIG_SAVE_DELAY: Duration = Duration::from_secs(3);
 /// The main loop's longest sleep with the screen off.
 const IDLE_TICK: Duration = Duration::from_secs(30);
+/// Second Center press arriving within this window after release turns the screen off.
+pub(crate) const DOUBLE_CENTER_WINDOW: Duration = Duration::from_millis(175);
 
 /// Accepted screen restoration survives cancellation of its UI observer.
 struct ScreenRestore {
@@ -560,9 +586,13 @@ pub struct App {
     night: night::Night,
     /// False only in the hierarchy audit: screens start no background work.
     pub(crate) background: bool,
+    /// True between `App::new_startup` and `App::start_startup_background`.
+    startup_deferred: bool,
     usb_drive: crate::usb::UsbDrive,
     tx: UiTx,
     keys: Keys,
+    pending_center: Option<Instant>,
+    pending_center_second: bool,
     /// The sleep/power-off transaction (`q2_machines::power`,
     /// docs/state-machines.md).
     power: Power,
@@ -686,6 +716,45 @@ impl App {
         fonts: Fonts,
         tx: UiTx,
     ) -> App {
+        Self::build(lib, player, config, paths, net, tailscale, fonts, tx, false)
+    }
+
+    /// Startup constructor: builds initial screens with background work deferred
+    /// until `start_startup_background()` is called after the first KMS frame,
+    /// keeping `DbWorker` uncontended for `saved_queue` and first presentation.
+    pub fn new_startup(
+        lib: Arc<Library>,
+        player: PlayerHandle,
+        config: Config,
+        paths: Paths,
+        net: Net,
+        tailscale: crate::tailscale::Tailscale,
+        fonts: Fonts,
+        tx: UiTx,
+    ) -> App {
+        Self::build(lib, player, config, paths, net, tailscale, fonts, tx, true)
+    }
+
+    pub fn start_startup_background(&mut self) {
+        if !self.startup_deferred { return; }
+        self.startup_deferred = false;
+        let ids: Vec<u64> = self.stack.iter().map(|s| s.0).collect();
+        for id in ids {
+            self.with_screen(id, |s, ctx| s.enter(ctx));
+        }
+    }
+
+    fn build(
+        lib: Arc<Library>,
+        player: PlayerHandle,
+        config: Config,
+        paths: Paths,
+        net: Net,
+        tailscale: crate::tailscale::Tailscale,
+        fonts: Fonts,
+        tx: UiTx,
+        startup_deferred: bool,
+    ) -> App {
         let theme = Theme::new(config.display.look, config.display.accent);
         let doze_log_path = lib.paths.database().with_file_name("doze-cycles.log");
         let bluetooth = crate::bluetooth::Bluetooth::new(crate::bluetooth::Options::absent(&paths.root), Arc::new(|| {}));
@@ -720,9 +789,12 @@ impl App {
             theme,
             night: night::Night::new(),
             background: true,
+            startup_deferred,
             usb_drive: crate::usb::UsbDrive::default(),
             tx,
             keys: Keys::default(),
+            pending_center: None,
+            pending_center_second: false,
             power: Power::Idle,
             wake_measurement: None,
             present_ack: None,
@@ -780,9 +852,16 @@ impl App {
         app.status = app.player.status();
         app.lib.set_offline_group_queue(&app.status.queue);
         let home = screens::home::Home::new();
-        app.push(Box::new(home));
-        if !app.lib.is_configured() {
-            app.push(screens::settings::server_page());
+        if startup_deferred {
+            app.push_initial(Box::new(home));
+            if !app.lib.is_configured() {
+                app.push_initial(screens::settings::server_page());
+            }
+        } else {
+            app.push(Box::new(home));
+            if !app.lib.is_configured() {
+                app.push(screens::settings::server_page());
+            }
         }
         app
     }
@@ -849,6 +928,14 @@ impl App {
         self.dirty = true;
     }
 
+    fn push_initial(&mut self, screen: Box<dyn Screen>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.stack.push((id, screen));
+        self.with_screen(id, |s, ctx| s.enter_initial(ctx));
+        self.dirty = true;
+    }
+
     fn pop(&mut self) {
         if self.stack.len() > 1 {
             self.with_screen(self.top_id(), |screen,ctx| screen.leave(ctx));
@@ -863,6 +950,24 @@ impl App {
             let id = self.top_id();
             self.with_screen(id, |s, ctx| s.enter(ctx));
         }
+        self.dirty = true;
+    }
+
+    fn go_home(&mut self) {
+        if self.stack.len() <= 1 { return; }
+        let mut held_art = false;
+        while self.stack.len() > 1 {
+            self.with_screen(self.top_id(), |screen, ctx| screen.leave(ctx));
+            if let Some((_, screen)) = self.stack.pop() {
+                held_art |= screen.holds_art();
+            }
+        }
+        if held_art {
+            self.lib.art.shrink_memory(crate::library::art::MEMORY_AFTER_BROWSING);
+            crate::platform::resident::trim_after_sync();
+        }
+        let id = self.top_id();
+        self.with_screen(id, |s, ctx| s.enter(ctx));
         self.dirty = true;
     }
 
@@ -1305,6 +1410,8 @@ impl App {
         self.last_input = Instant::now();
         crate::ux::input(input_code(&raw));
         if self.power.pending() {
+            self.pending_center = None;
+            self.pending_center_second = false;
             // Observe release without executing stale gestures. Long Play and
             // the Center wake pin must be released before entering suspend.
             match raw {
@@ -1315,9 +1422,18 @@ impl App {
             return;
         }
         let mut events = Vec::new();
+        // Flush a pending Center tap immediately if another control is used.
+        if self.pending_center.is_some() && !self.pending_center_second
+            && !matches!(raw, Raw::Key { key: crate::input::Key::Center, .. } | Raw::KeysReset)
+        {
+            self.pending_center = None;
+            self.event_async(Event::Center, platform).await;
+        }
         match raw {
             Raw::Key { key, down } => {
                 if !self.screen_on && down && matches!(key, crate::input::Key::Center | crate::input::Key::Back) {
+                    self.pending_center = None;
+                    self.pending_center_second = false;
                     // Centre or Return only wakes the screen.
                     if self.screen_restore.is_none() {
                         crate::metrics::record(crate::metrics::Event::ScreenWakeRequested, Duration::ZERO);
@@ -1331,9 +1447,45 @@ impl App {
                     self.wake_swallow = false;
                     return;
                 }
-                self.keys.key(key, down, now, &mut events);
+                if key == crate::input::Key::Center && self.screen_on {
+                    if down {
+                        if let Some(deadline) = self.pending_center.take() {
+                            if now < deadline {
+                                self.pending_center_second = true;
+                            } else {
+                                self.event_async(Event::Center, platform).await;
+                            }
+                        }
+                        self.keys.key(key, true, now, &mut events);
+                    } else if self.pending_center_second {
+                        self.pending_center_second = false;
+                        let mut second_events = Vec::new();
+                        self.keys.key(key, false, now, &mut second_events);
+                        if second_events.contains(&Event::Center) {
+                            self.blank_screen_async(platform, now).await;
+                            return;
+                        }
+                        events.extend(second_events);
+                    } else {
+                        let mut released = Vec::new();
+                        self.keys.key(key, false, now, &mut released);
+                        let immediate = self.stack.last().is_some_and(|s| s.1.immediate_center());
+                        if !immediate && released.as_slice() == [Event::Center] {
+                            self.pending_center = Some(now + DOUBLE_CENTER_WINDOW);
+                            return;
+                        }
+                        events.extend(released);
+                    }
+                } else {
+                    self.keys.key(key, down, now, &mut events);
+                }
             }
-            Raw::KeysReset => { self.keys.cancel(); self.wake_swallow = false; },
+            Raw::KeysReset => {
+                self.keys.cancel();
+                self.wake_swallow = false;
+                self.pending_center = None;
+                self.pending_center_second = false;
+            },
             Raw::Touch { .. } | Raw::TouchUnavailable { .. } => unreachable!("panel events handled above"),
             Raw::HeadphonesChanged => unreachable!("jack events are handled before gestures"),
             Raw::WheelTicks(t) => events.push(Event::Scroll(t)),
@@ -1436,6 +1588,21 @@ impl App {
         if !self.screen_on && self.screen_restore.is_none() {
             self.screen_restore = Some(ScreenRestore { battery_ready: false, fresh_battery: None, power: false, error: None });
         }
+    }
+
+    pub(crate) async fn blank_screen_async(&mut self, platform: &mut dyn Platform, now: Instant) {
+        if !self.screen_on { return; }
+        self.pending_center = None;
+        self.pending_center_second = false;
+        self.screen_on = false;
+        self.sync_touchscreen(platform).await;
+        self.dark_since = Some(now);
+        crate::ux::set_screen(false);
+        // Playback with the screen off draws no artwork.
+        self.lib.art.shrink_memory(crate::library::art::MEMORY_SCREEN_OFF);
+        if !cfg!(test) { crate::platform::resident::trim_after_screen_off(); }
+        self.screen_blanking = true;
+        self.poll_screen_restore(platform, now).await;
     }
 
     pub(crate) fn screen_transitioning(&self) -> bool { self.screen_blanking || self.screen_restore.is_some() }
@@ -1562,8 +1729,15 @@ impl App {
                 return;
             }
             Event::BackLong => {
-                // Hold Return: to Now Playing, and back again.
-                if self.stack.last().is_some_and(|s| s.1.is_now_playing()) {
+                // Hold Return (Q2-Pod pattern): on Home opens Now Playing;
+                // elsewhere goes Home by default, or toggles Now Playing when configured.
+                if self.stack.len() <= 1 {
+                    if self.status.current().is_some() {
+                        self.apply(Action::NowPlaying);
+                    }
+                } else if self.config.display.hold_return == crate::config::appearance::HoldReturn::Home {
+                    self.go_home();
+                } else if self.stack.last().is_some_and(|s| s.1.is_now_playing()) {
                     self.pop();
                 } else if self.status.current().is_some() {
                     self.apply(Action::NowPlaying);
@@ -1714,8 +1888,16 @@ impl App {
         self.lib.set_background_sync_allowed(self.screen_on || self.battery.charging);
         self.lib.set_background_sync_charging(self.battery.charging);
         self.net.set_visible(self.screen_on);
+        if self.pending_center.is_some_and(|deadline| !self.pending_center_second && now >= deadline) {
+            self.pending_center = None;
+            self.event_async(Event::Center, platform).await;
+        }
         let mut events = Vec::new();
         self.keys.tick(now, &mut events);
+        if events.contains(&Event::CenterLong) {
+            self.pending_center = None;
+            self.pending_center_second = false;
+        }
         for ev in events {
             self.event_async(ev, platform).await;
         }
@@ -1767,15 +1949,7 @@ impl App {
         let idle = now.duration_since(self.last_input);
         let backlight = self.config.display.backlight_seconds;
         if self.screen_on && backlight > 0 && idle > Duration::from_secs(backlight as u64) && !self.keys.any_held() {
-            self.screen_on = false;
-            self.sync_touchscreen(platform).await;
-            self.dark_since = Some(now);
-            crate::ux::set_screen(false);
-            // Playback with the screen off draws no artwork.
-            self.lib.art.shrink_memory(crate::library::art::MEMORY_SCREEN_OFF);
-            if !cfg!(test) { crate::platform::resident::trim_after_screen_off(); }
-            self.screen_blanking = true;
-            self.poll_screen_restore(platform, now).await;
+            self.blank_screen_async(platform, now).await;
         }
         let sleep = self.config.power.sleep_minutes;
         if !self.screen_on
@@ -2092,6 +2266,11 @@ impl App {
         if let Some(t) = self.keys.next_deadline() {
             d = d.min(t.saturating_duration_since(Instant::now()));
         }
+        if !self.pending_center_second {
+            if let Some(t) = self.pending_center {
+                d = d.min(t.saturating_duration_since(now));
+            }
+        }
         if self.screen_on {
             if let Some(f) = self.stack.last().and_then(|s| s.1.next_frame(Instant::now())) {
                 d = d.min(f);
@@ -2337,6 +2516,79 @@ mod tests {
         assert_eq!(duration(3723), "1:02:03");
         assert_eq!(long_duration(3900), "1 hr 5 min");
         assert_eq!(long_duration(2500), "42 min");
+    }
+
+    #[test]
+    fn deferred_startup_background_is_idempotent() {
+        let base = std::env::var_os("Q2_GENERATED_TEST_ROOT").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/perf"));
+        let root = base.join(format!("deferred-startup-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths::new(root.clone());
+        let mut config = Config::default();
+        config.server.url = "http://127.0.0.1:9".into();
+        config.server.user = "u".into();
+        config.server.password = "p".into();
+        let lib = Library::open(paths.clone(), &config, Arc::new(|_| {}));
+        let (player, _cmds) = PlayerHandle::fixture(Status::default());
+        let net = Net::new(root.join("unused-wifi.sh"), true, Arc::new(|| {}));
+        let (tx, mut rx) = channel();
+        let tailscale = crate::tailscale::Tailscale::new_notifying(root.clone(), root.clone(), true, false, Arc::new(|| {}));
+        let mut app = App::new_startup(lib, player, config, paths, net, tailscale, Fonts::bundled(), tx);
+        assert!(app.startup_deferred, "new_startup defers background work until after first frame");
+        assert!(!app.stack[0].1.audit().rows().is_empty(), "initial Home rows are populated before first frame");
+        assert!(rx.try_recv().is_err(), "no background screen task fires before first frame");
+        app.start_startup_background();
+        assert!(!app.startup_deferred, "start_startup_background activates background startup");
+        assert!(!app.stack[0].1.script_ready(), "Home availability probe is now in flight");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut p = crate::platform::Headless { last: None };
+        while !app.stack[0].1.script_ready() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "Home availability probe must settle after start_startup_background");
+            let msg = crate::rt::Ui::new().unwrap().block_on(async {
+                tokio::time::timeout(left, rx.recv()).await
+            })
+                .expect("availability reply within timeout")
+                .expect("UI channel open");
+            app.handle(msg, &mut p);
+        }
+        app.start_startup_background();
+        assert!(!app.startup_deferred, "second call is a clean no-op");
+        app.player.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_center_flushes_causally_before_next_control() {
+        let mut app = settings_tests::startup_fixture();
+        app.background = false;
+        let mut p = crate::platform::Headless { last: None };
+        // Return from first-run setup to Q2 (Home), where Music is row 0.
+        app.event(Event::Back, &mut p);
+        assert_eq!(app.stack.last().unwrap().1.title(), "Q2");
+        let t0 = Instant::now();
+        // Single Center tap stays pending for DOUBLE_CENTER_WINDOW.
+        app.input(Raw::Key { key: crate::input::Key::Center, down: true }, t0, &mut p);
+        app.input(Raw::Key { key: crate::input::Key::Center, down: false }, t0 + Duration::from_millis(20), &mut p);
+        assert!(app.pending_center.is_some());
+        assert_eq!(app.stack.last().unwrap().1.title(), "Q2");
+        // Pressing Back within DOUBLE_CENTER_WINDOW flushes Center first (opening Set Up Server -> Navidrome Server),
+        // then Back pops back to Q2 in causal order.
+        app.input(Raw::Key { key: crate::input::Key::Back, down: true }, t0 + Duration::from_millis(50), &mut p);
+        assert!(app.pending_center.is_none());
+        assert_eq!(app.stack.last().unwrap().1.title(), "Navidrome Server");
+        app.input(Raw::Key { key: crate::input::Key::Back, down: false }, t0 + Duration::from_millis(70), &mut p);
+        assert_eq!(app.stack.last().unwrap().1.title(), "Q2");
+        // Single Center tap followed by WheelTicks flushes Center first (opening Navidrome Server),
+        // then scrolls Navidrome Server.
+        app.input(Raw::Key { key: crate::input::Key::Center, down: true }, t0 + Duration::from_millis(300), &mut p);
+        app.input(Raw::Key { key: crate::input::Key::Center, down: false }, t0 + Duration::from_millis(320), &mut p);
+        assert!(app.pending_center.is_some());
+        app.input(Raw::WheelTicks(1), t0 + Duration::from_millis(350), &mut p);
+        assert!(app.pending_center.is_none());
+        assert_eq!(app.stack.last().unwrap().1.title(), "Navidrome Server");
+        app.player.shutdown();
     }
 }
 

@@ -411,6 +411,10 @@ mod resource_tests {
             app.input(Raw::Key { key, down: true }, *now, platform);
             *now += Duration::from_millis(40);
             app.input(Raw::Key { key, down: false }, *now, platform);
+            if key == Key::Center {
+                *now += crate::ui::DOUBLE_CENTER_WINDOW + Duration::from_millis(10);
+                app.tick_at(platform, *now);
+            }
         };
         check(&app, "BGVP DMS", "B");
         press(&mut app, &mut platform, &mut now, Key::Center);
