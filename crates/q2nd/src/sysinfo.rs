@@ -39,10 +39,16 @@ pub fn installed_os_version() -> Option<&'static str> {
 }
 
 /// Ordinary startup boundary, before entering the UI runtime.
+#[cfg(test)]
 pub(crate) fn load_installed_os_version() {
     assert!(crate::rt::may_wait_for_tasks(), "load installed OS identity on ordinary startup");
     let blocking = Blocking::dedicated_thread();
-    VERSION.get_or_init(|| read_installed_os_version(&blocking));
+    load_installed_os_version_blocking(&blocking);
+}
+
+/// Finite background worker boundary, after first frame.
+pub(crate) fn load_installed_os_version_blocking(blocking: &Blocking) {
+    VERSION.get_or_init(|| read_installed_os_version(blocking));
 }
 
 fn read_installed_os_version(blocking: &Blocking) -> Option<String> {

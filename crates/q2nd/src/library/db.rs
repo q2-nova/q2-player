@@ -374,8 +374,12 @@ impl Db {
     pub fn open(_blocking: &crate::rt::Blocking, path: &Path) -> rusqlite::Result<Db> {
         let conn = Connection::open(path)?;
         // WAL keeps readers off the writer's back; NORMAL sync is safe with
-        // WAL and spares the card a flush per write.
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // WAL and spares the card a flush per write. Check read-only first so
+        // an already-WAL database skips an unnecessary write-lock/fsync on open.
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "journal_size_limit", 1_048_576_i64)?;

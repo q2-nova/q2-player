@@ -358,7 +358,7 @@ fn main() {
         assert!(rt::may_wait_for_tasks(), "configuration startup belongs to the main thread");
         let startup_blocking = rt::Blocking::dedicated_thread();
         record_profile_stage("profile-paths-selected");
-        if let Err(e) = paths.create_all(&startup_blocking) {
+        if let Err(e) = paths.create_startup_dirs(&startup_blocking) {
             eprintln!("{}: {e}", paths.root.display());
         }
         record_profile_stage("profile-paths-created");
@@ -391,68 +391,8 @@ fn main() {
     // locks are on; the player uses its PCM from one thread only.
     unsafe { std::env::set_var("LIBASOUND_THREAD_SAFE", "0") };
 
-    // About must never perform its first flash read on the UI executor.
-    sysinfo::load_installed_os_version();
-    let diagnostic_directory = if args.mode == Mode::Mainline { PathBuf::from("/state/diagnostics") }
-        else { paths.root.join("diagnostics") };
-    let effective_telemetry = {
-        let blocking = rt::Blocking::dedicated_thread();
-        let explicit = std::env::var_os("Q2ND_TELEMETRY_OVERLAY").map(PathBuf::from);
-        let overlay = explicit.or_else(|| (args.mode == Mode::Mainline)
-            .then(||PathBuf::from("/run/q2/telemetry-test.toml")));
-        match overlay {
-            Some(path) => match config::telemetry::load_overlay(&blocking, &config.telemetry, &path) {
-                Ok(effective) => effective,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => config.telemetry.clone(),
-                Err(_) => { log::warn!("Invalid telemetry overlay; optional reporting disabled"); config::Telemetry::default() }
-            },
-            None => config.telemetry.clone(),
-        }
-    };
-    if diagnostics::reconfigure(&rt::Blocking::dedicated_thread(), &diagnostic_directory, &effective_telemetry).is_err() {
-        log::warn!("Numeric diagnostics unavailable");
-    }
-    diagnostics::register(1);
-    #[cfg(feature = "stall-sampler")]
-    log::warn!("{}", diagnostics::DIAGNOSTIC_BUILD);
-
-    // The runtimes exist from here on: `io` (its own thread) carries the
-    // Wi-Fi monitor and HTTP; the UI runtime is built now so its cost is in every
-    // measurement, and the UI loop moves onto it in stage 4.
-    let ui_runtime = match rt::Ui::new() {
-        Ok(runtime) => runtime,
-        Err(e) => { log::error!("UI runtime: {e}"); std::process::exit(1); }
-    };
-    metrics::activate();
-    runtime_log::start();
-    rt::io();
-    diagnostics::start_delivery();
-    if args.mode == Mode::Mainline {
-        rt::jobs().run_isolated(diagnostics::observe_kernel_archive);
-        let baseline = config.telemetry.clone();
-        let directory = diagnostic_directory.clone();
-        if telemetry_control::start(&rt::Blocking::dedicated_thread(), move |blocking| {
-            let (effective, present) = match config::telemetry::load_overlay(blocking, &baseline,
-                std::path::Path::new(telemetry_control::OVERLAY)) {
-                Ok(settings) => (settings, true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (baseline.clone(), false),
-                Err(error) => return Err(error),
-            };
-            diagnostics::reconfigure(blocking, &directory, &effective)?;
-            Ok(telemetry_control::Applied { enabled:effective.enabled, stream:effective.stream.as_str().into(),
-                run_id:effective.run_id, overlay_present:present })
-        }).is_err() { log::warn!("Telemetry context control unavailable"); }
-    }
-    // HTTP (the subsonic crate's client) runs as tasks on `io`.
-    subsonic::http::set_executor(|task| {
-        rt::io().spawn(task);
-    });
-    let mut trace = perf::InputTrace::from_env();
-    let (tx, rx) = ui::channel();
-    if let Err(e) = termination_wakeup(tx.clone()) {
-        log::error!("termination wakeup: {e}");
-        std::process::exit(finish_observers(&ui_runtime, 1));
-    }
+    // Submit background font loading as soon as config is ready so font I/O
+    // and parsing overlap runtime/diagnostics/platform initialization.
     let fallbacks: Vec<PathBuf> = [
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -472,6 +412,88 @@ fn main() {
     let font_load = gfx::font::FontLoad::start(fallbacks);
     record_boot_stage("fonts-load-submitted");
 
+    // Initialize the I/O runtime and HTTP executor before spawning
+    // startup-library so database open and client setup overlap diagnostics,
+    // UI runtime setup, KMS/evdev/mixer open, and startup-image presentation.
+    rt::io();
+    subsonic::http::set_executor(|task| {
+        rt::io().spawn(task);
+    });
+    let (tx, rx) = ui::channel();
+    let mut startup_library = if mainline_startup_cancelled(&args.mode) {
+        None
+    } else {
+        let lib_paths = paths.clone();
+        let lib_config = config.clone();
+        let lib_tx = Mutex::new(tx.clone());
+        std::thread::Builder::new().name("startup-library".into()).spawn(move || {
+            library::Library::create_with_dirs_ready(
+                lib_paths,
+                &lib_config,
+                Arc::new(move |ev| {
+                    let _ = lib_tx.lock().unwrap().send(UiMsg::Lib(ev));
+                }),
+                false,
+            )
+        }).ok()
+    };
+
+    let diagnostic_directory = if args.mode == Mode::Mainline { PathBuf::from("/state/diagnostics") }
+        else { paths.root.join("diagnostics") };
+    // Run overlay loading and diagnostics::reconfigure on a background thread
+    // so UBIFS atomic writes and crash-directory scans do not sit ahead of
+    // KMS/input open and first-frame. Joined immediately after first-frame
+    // (before delivery or telemetry control starts) and on early exit.
+    let mut startup_diagnostics = {
+        let diag_dir = diagnostic_directory.clone();
+        let diag_telemetry = config.telemetry.clone();
+        let is_mainline = args.mode == Mode::Mainline;
+        std::thread::Builder::new().name("startup-diagnostics".into()).spawn(move || {
+            let blocking = rt::Blocking::dedicated_thread();
+            let explicit = std::env::var_os("Q2ND_TELEMETRY_OVERLAY").map(PathBuf::from);
+            let overlay = explicit.or_else(|| is_mainline
+                .then(|| PathBuf::from("/run/q2/telemetry-test.toml")));
+            let effective_telemetry = match overlay {
+                Some(path) => match config::telemetry::load_overlay(&blocking, &diag_telemetry, &path) {
+                    Ok(effective) => effective,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => diag_telemetry,
+                    Err(_) => { log::warn!("Invalid telemetry overlay; optional reporting disabled"); config::Telemetry::default() }
+                },
+                None => diag_telemetry,
+            };
+            if diagnostics::reconfigure(&blocking, &diag_dir, &effective_telemetry).is_err() {
+                log::warn!("Numeric diagnostics unavailable");
+            }
+        }).ok()
+    };
+    diagnostics::register(1);
+    #[cfg(feature = "stall-sampler")]
+    log::warn!("{}", diagnostics::DIAGNOSTIC_BUILD);
+
+    // The runtimes exist from here on: `io` (its own thread) carries the
+    // Wi-Fi monitor and HTTP; the UI runtime is built now so its cost is in every
+    // measurement, and the UI loop moves onto it in stage 4.
+    let ui_runtime = match rt::Ui::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            log::error!("UI runtime: {e}");
+            if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+            if let Some(worker) = startup_library.take() { let _ = worker.join(); }
+            drop(font_load);
+            std::process::exit(1);
+        }
+    };
+    metrics::activate();
+    runtime_log::start();
+    let mut trace = perf::InputTrace::from_env();
+    if let Err(e) = termination_wakeup(tx.clone()) {
+        log::error!("termination wakeup: {e}");
+        if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+        if let Some(worker) = startup_library.take() { let _ = worker.join(); }
+        drop(font_load);
+        std::process::exit(finish_observers(&ui_runtime, 1));
+    }
+
     let input: platform::InputSink = {
         let tx = Mutex::new(tx.clone());
         Arc::new(move |raw| {
@@ -487,6 +509,8 @@ fn main() {
             Ok(s) => Box::new(s),
             Err(e) => {
                 log::error!("no window ({e}); try --headless");
+                if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+                if let Some(worker) = startup_library.take() { let _ = worker.join(); }
                 drop(font_load);
                 std::process::exit(finish_observers(&ui_runtime, 1));
             }
@@ -494,6 +518,8 @@ fn main() {
         #[cfg(not(feature = "sim"))]
         Mode::Sim => {
             log::error!("built without the simulator");
+            if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+            if let Some(worker) = startup_library.take() { let _ = worker.join(); }
             drop(font_load);
             std::process::exit(finish_observers(&ui_runtime, 1));
         }
@@ -502,6 +528,8 @@ fn main() {
             Ok(display) => Box::new(display),
             Err(e) => {
                 log::error!("DRM test startup: {e}");
+                if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+                if let Some(worker) = startup_library.take() { let _ = worker.join(); }
                 drop(font_load);
                 std::process::exit(finish_observers(&ui_runtime, 1));
             }
@@ -525,9 +553,10 @@ fn main() {
             log::error!("KMS startup image failed: {error}");
             1
         } else { 0 };
-        // The font reader must finish before returning card ownership. Close
-        // already opened controls/display, without creating a library, player
-        // or network workers, or saving an App that was never constructed.
+        // Drain any background library and font readers before returning card
+        // ownership, then close already opened controls/display.
+        if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+        if let Some(worker) = startup_library.take() { let _ = worker.join(); }
         record_boot_stage("startup-cancel-fonts-begin");
         drop(font_load);
         record_boot_stage("startup-cancel-fonts-returned");
@@ -540,6 +569,8 @@ fn main() {
     }
     if let Err(error) = platform.finish_startup() {
         log::error!("Startup mixer failed: {error}");
+        if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+        if let Some(worker) = startup_library.take() { let _ = worker.join(); }
         drop(font_load);
         drop(platform);
         std::process::exit(finish_observers(&ui_runtime, 1));
@@ -551,16 +582,19 @@ fn main() {
             let _ = tx.lock().unwrap().send(msg());
         }
     };
-    let (lib, prefetch_rx) = {
-        let tx = Mutex::new(tx.clone());
-        library::Library::create_with_dirs_ready(
-            paths.clone(),
-            &config,
-            Arc::new(move |ev| {
-                let _ = tx.lock().unwrap().send(UiMsg::Lib(ev));
-            }),
-            true,
-        )
+    let (lib, prefetch_rx) = match startup_library.take().and_then(|worker| worker.join().ok()) {
+        Some(ready) => ready,
+        None => {
+            let tx = Mutex::new(tx.clone());
+            library::Library::create_with_dirs_ready(
+                paths.clone(),
+                &config,
+                Arc::new(move |ev| {
+                    let _ = tx.lock().unwrap().send(UiMsg::Lib(ev));
+                }),
+                false,
+            )
+        }
     };
     let saved_queue = lib.saved_queue_async();
     log_startup("library ready");
@@ -617,6 +651,7 @@ fn main() {
         Ok(fonts) => fonts,
         Err(error) => {
             log::error!("{error}; startup cancelled");
+            if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
             ui_runtime.block_on(tailscale.stop_async());
             player.shutdown();
             lib.save_now();
@@ -640,6 +675,27 @@ fn main() {
             app.presentation_completed();
             ui_runtime.block_on(app.sync_touchscreen(platform.as_mut()));
             log_startup("first frame");
+            // Join background diagnostics reconfigure before starting delivery
+            // or telemetry control, then defer OS-release & kernel archive work.
+            if let Some(worker) = startup_diagnostics.take() { let _ = worker.join(); }
+            rt::jobs().run_isolated(sysinfo::load_installed_os_version_blocking);
+            diagnostics::start_delivery();
+            if args.mode == Mode::Mainline {
+                rt::jobs().run_isolated(diagnostics::observe_kernel_archive);
+                let baseline = app.config.telemetry.clone();
+                let directory = diagnostic_directory.clone();
+                if telemetry_control::start(&rt::Blocking::dedicated_thread(), move |blocking| {
+                    let (effective, present) = match config::telemetry::load_overlay(blocking, &baseline,
+                        std::path::Path::new(telemetry_control::OVERLAY)) {
+                        Ok(settings) => (settings, true),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (baseline.clone(), false),
+                        Err(error) => return Err(error),
+                    };
+                    diagnostics::reconfigure(blocking, &directory, &effective)?;
+                    Ok(telemetry_control::Applied { enabled:effective.enabled, stream:effective.stream.as_str().into(),
+                        run_id:effective.run_id, overlay_present:present })
+                }).is_err() { log::warn!("Telemetry context control unavailable"); }
+            }
             app.start_startup_background();
             library::Library::start_background_workers(&lib, prefetch_rx, !cfg!(test));
             if app.config.wifi.enabled {
@@ -650,7 +706,11 @@ fn main() {
                 // (39 mW); nothing else would.
                 ui_runtime.block_on(app.net.set_enabled_async(false, &[]));
             }
-            if app.config.tailscale.enabled {
+            // On mainline with Wi-Fi enabled, defer spawning the 8 MiB tsrsd
+            // daemon until Wi-Fi acquires an IPv4 address (bounded in
+            // sync_tailscale_power) so tsrsd never contends with 8733bs.ko and
+            // wpa_supplicant during cold Wi-Fi bring-up.
+            if app.config.tailscale.enabled && (args.mode != Mode::Mainline || !app.config.wifi.enabled) {
                 app.tailscale.set_enabled(true);
             }
             app.bluetooth.set_enabled(app.config.bluetooth.enabled);

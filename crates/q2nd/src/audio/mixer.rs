@@ -193,6 +193,8 @@ pub fn prepare_q2_playback() -> Result<(), String> {
     let blocking = &crate::rt::Blocking::dedicated_thread();
     let mut controls = AlsaControls::open(blocking)?;
     configure(blocking, &mut controls, 0).map_err(|e| format!("mainline mixer: {e}"))?;
+    drop(controls);
+    super::pcm_ffi::prewarm(blocking);
     log::info!("Mainline DACs verified muted; player owns codec volume");
     Ok(())
 }
