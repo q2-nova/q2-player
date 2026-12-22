@@ -1270,6 +1270,7 @@ impl App {
                     if self.outputs.bluetooth.as_ref().is_some_and(|b| matches!(b.eq_state, outputs::EqState::Unavailable(_))) { self.resolve_output_eq(); }
                 }
                 self.net_had_ip = has_ip;
+                self.sync_tailscale_power();
                 let ids: Vec<u64> = self.stack.iter().map(|s| s.0).collect();
                 for id in ids { self.with_screen(id, |screen, ctx| screen.network_changed(ctx)); }
                 self.dirty = true;
@@ -2017,10 +2018,15 @@ impl App {
     }
 
     fn sync_tailscale_power(&mut self) {
+        let wifi_boot_grace = !self.net.simulated()
+            && self.net.wanted()
+            && self.net.state().ip.is_none()
+            && self.started_at.elapsed() < Duration::from_secs(6);
         let want = self.config.tailscale.enabled
             && self.net.wanted()
             && !self.net.dozing()
-            && !self.lib.offline_mode();
+            && !self.lib.offline_mode()
+            && !wifi_boot_grace;
         if self.tailscale_powered != Some(want) {
             self.tailscale_powered = Some(want);
             self.tailscale.set_enabled(want);

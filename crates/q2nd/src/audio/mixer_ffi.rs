@@ -1,6 +1,7 @@
 //! Owning ALSA control handle and confined mixer ABI.
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_void};
+use std::sync::OnceLock;
 const IFACE_MIXER: c_int = 2;
 const TYPE_BOOLEAN: c_int = 1;
 const TYPE_INTEGER: c_int = 2;
@@ -72,9 +73,14 @@ impl Api {
     }
 }
 
+fn cached_api(blocking: &crate::rt::Blocking) -> Result<&'static Api, String> {
+    static API: OnceLock<Result<Api, String>> = OnceLock::new();
+    API.get_or_init(|| Api::load(blocking)).as_ref().map_err(Clone::clone)
+}
+
 pub(super) struct AlsaControls<'a> {
     blocking: &'a crate::rt::Blocking,
-    api: Api,
+    api: &'static Api,
     ctl: *mut c_void,
     info: *mut c_void,
     value: *mut c_void,
@@ -82,7 +88,7 @@ pub(super) struct AlsaControls<'a> {
 
 impl<'a> AlsaControls<'a> {
     pub(super) fn open(blocking: &'a crate::rt::Blocking) -> Result<Self, String> {
-        let mut this = Self { blocking, api: Api::load(blocking)?, ctl: std::ptr::null_mut(), info: std::ptr::null_mut(), value: std::ptr::null_mut() };
+        let mut this = Self { blocking, api: cached_api(blocking)?, ctl: std::ptr::null_mut(), info: std::ptr::null_mut(), value: std::ptr::null_mut() };
         this.api.check("open hw:Q2 mixer", unsafe { (this.api.open)(&mut this.ctl, c"hw:Q2".as_ptr(), 0) })?;
         this.api.check("allocate mixer info", unsafe { (this.api.info_malloc)(&mut this.info) })?;
         this.api.check("allocate mixer value", unsafe { (this.api.value_malloc)(&mut this.value) })?;

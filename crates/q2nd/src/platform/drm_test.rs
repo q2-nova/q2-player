@@ -306,11 +306,49 @@ impl DrmTest {
             crate::record_profile_stage("profile-platform-mixer-returned");
             None
         };
-        let mut result = match Self::open_display_and_input(brightness, sink, wheel_step, mainline, alsa) {
-            Ok(mut platform) => {
-                platform.startup_mixer = startup_mixer;
-                platform
+        let want_input = mainline || std::env::var("Q2ND_DRM_INPUT").as_deref() == Ok("1");
+        let open_inputs = || -> Result<(Option<super::evdev::Input>, super::touchscreen::Touchscreen, Option<super::headphones::Owner>, Option<super::clicker::Clicker>), String> {
+            let input = if want_input {
+                Some(super::evdev::Input::open(sink.clone(), wheel_step.clone())?)
+            } else {
+                None
+            };
+            crate::record_profile_stage("profile-platform-input-returned");
+            let mut touchscreen = super::touchscreen::Touchscreen::default();
+            let mut headphones = None;
+            let mut clicker = None;
+            if mainline {
+                touchscreen = super::touchscreen::Touchscreen::discover();
+                match super::headphones::Headphones::open() {
+                    Ok(hp) => headphones = Some(super::headphones::Owner::new(hp)),
+                    Err(error) => log::warn!("Mainline headphone switches unavailable: {error}"),
+                }
+                match super::clicker::Clicker::open() {
+                    Ok(c) => clicker = Some(c),
+                    Err(error) => log::warn!("Mainline clicker unavailable: {error}"),
+                }
             }
+            Ok((input, touchscreen, headphones, clicker))
+        };
+        let opened = std::thread::scope(|scope| {
+            // Prime libq2platform.so once so Display::open and input discovery
+            // never serialize on the dynamic linker loader lock.
+            let _ = super::platform_library();
+            let input_worker = std::thread::Builder::new().name("startup-input".into())
+                .spawn_scoped(scope, open_inputs);
+            crate::record_profile_stage("profile-platform-display-begin");
+            let display = Display::open();
+            crate::record_profile_stage("profile-platform-display-returned");
+            let inputs = match input_worker {
+                Ok(worker) => worker.join().unwrap_or_else(|_| Err("Startup input discovery panicked".into())),
+                Err(_) => open_inputs(),
+            };
+            let display = display?;
+            let (input, touchscreen, headphones, clicker) = inputs?;
+            Ok::<_, String>((display, input, touchscreen, headphones, clicker))
+        });
+        let (display, input, touchscreen, headphones, clicker) = match opened {
+            Ok(parts) => parts,
             Err(error) => {
                 if let Some(worker) = startup_mixer {
                     let _ = worker.join();
@@ -318,38 +356,34 @@ impl DrmTest {
                 return Err(error);
             }
         };
-        if mainline {
-            result.touchscreen = super::touchscreen::Touchscreen::discover();
-            match super::headphones::Headphones::open() {
-                Ok(headphones) => result.headphones = Some(super::headphones::Owner::new(headphones)),
-                Err(error) => log::warn!("Mainline headphone switches unavailable: {error}"),
-            }
-            match super::clicker::Clicker::open() {
-                Ok(clicker) => result.clicker = Some(clicker),
-                Err(error) => log::warn!("Mainline clicker unavailable: {error}"),
-            }
-        }
+        let mut result = Self {
+            display: Some(display),
+            brightness,
+            backlight: Backlight::new("/sys/class/backlight/backlight".into()),
+            control_phase: ControlPhase::Idle,
+            desired_screen: None,
+            brightness_dirty: false,
+            on: true,
+            alsa,
+            mainline,
+            resume_return: None,
+            resume_display: None,
+            resume_battery: None,
+            sleep: SleepPhase::Idle,
+            shutdown: Shutdown::default(),
+            input,
+            touchscreen,
+            input_sink: sink,
+            wheel_step,
+            clicker,
+            headphones,
+            startup_mixer,
+        };
         result.set_brightness(brightness);
         crate::record_profile_stage("profile-platform-controls-returned");
         log::info!("Mainline KMS/backlight active; input={}; audio={}",
             if result.input.is_some() { "evdev" } else { "scripted" },
             if alsa { "ALSA hw:Q2,0" } else { "simulated" });
-        Ok(result)
-    }
-
-    fn open_display_and_input(
-        brightness: u8, sink: InputSink, wheel_step: Arc<AtomicI32>, mainline: bool, alsa: bool,
-    ) -> Result<Self, String> {
-        crate::record_profile_stage("profile-platform-display-begin");
-        let display = Display::open()?;
-        crate::record_profile_stage("profile-platform-display-returned");
-        let mut result = Self { display: Some(display), brightness,
-            backlight: Backlight::new("/sys/class/backlight/backlight".into()), control_phase: ControlPhase::Idle,
-            desired_screen: None, brightness_dirty: false, on: true, alsa, mainline, resume_return: None, resume_display: None, resume_battery: None, sleep: SleepPhase::Idle, shutdown: Shutdown::default(), input: None, touchscreen: Default::default(), input_sink: sink.clone(), wheel_step: wheel_step.clone(), clicker: None, headphones: None, startup_mixer: None };
-        if mainline || std::env::var("Q2ND_DRM_INPUT").as_deref() == Ok("1") {
-            result.input = Some(super::evdev::Input::open(sink, wheel_step)?);
-        }
-        crate::record_profile_stage("profile-platform-input-returned");
         Ok(result)
     }
 

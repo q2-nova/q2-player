@@ -51,6 +51,11 @@ fn api(blocking: &crate::rt::Blocking) -> Result<&'static Api, String> {
     API.get_or_init(|| load(blocking)).as_ref().map_err(Clone::clone)
 }
 
+/// Resolve libasound PCM symbols ahead of the first play request.
+pub(crate) fn prewarm(blocking: &crate::rt::Blocking) {
+    let _ = api(blocking);
+}
+
 fn load(_blocking: &crate::rt::Blocking) -> Result<Api, String> {
     let lib = unsafe { Library::new("libasound.so.2") }.map_err(|e| format!("libasound: {e}"))?;
     macro_rules! sym {

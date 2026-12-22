@@ -595,12 +595,20 @@ impl Config {
         path: &Path,
         private_regular: bool,
         existing: Option<&[u8]>,
+        pre_serialized: Option<&[u8]>,
     ) -> std::io::Result<()> {
-        let bytes = self.serialized()?;
-        if private_regular && existing == Some(bytes.as_slice()) {
+        let owned;
+        let bytes = match pre_serialized {
+            Some(bytes) => bytes,
+            None => {
+                owned = self.serialized()?;
+                owned.as_slice()
+            }
+        };
+        if private_regular && existing == Some(bytes) {
             return Ok(());
         }
-        write_atomic(blocking, path, &bytes)
+        write_atomic(blocking, path, bytes)
     }
 }
 
@@ -783,14 +791,14 @@ impl Paths {
         let private_regular = std::fs::symlink_metadata(internal).is_ok_and(|m|
             m.file_type().is_file() && m.permissions().mode() & 0o7777 == 0o600);
         let internal_bytes = read_file(blocking, internal).ok();
-        let (config, revision) = if self.writable_config {
+        let (config, revision, pre_serialized) = if self.writable_config {
             self.load_with_card(blocking, internal_bytes.as_deref())
         } else {
             log::info!("No card; using the internal settings");
-            (parse_config_bytes(internal_bytes.as_deref()).unwrap_or_default(), None)
+            (parse_config_bytes(internal_bytes.as_deref()).unwrap_or_default(), None, None)
         };
         crate::record_profile_stage("profile-config-snapshot-begin");
-        if config.refresh_snapshot_with(blocking, internal, private_regular, internal_bytes.as_deref()).is_err() {
+        if config.refresh_snapshot_with(blocking, internal, private_regular, internal_bytes.as_deref(), pre_serialized.as_deref()).is_err() {
             log::warn!("Could not save the internal settings");
         }
         crate::record_profile_stage("profile-config-snapshot-returned");
@@ -802,7 +810,7 @@ impl Paths {
     /// The settings to use and, when the card holds them, the card file's
     /// fingerprint. An invalid or unreadable card file is never replaced and
     /// never replaces the NAND copy.
-    fn load_with_card(&self, blocking: &crate::rt::Blocking, internal_bytes: Option<&[u8]>) -> (Config, Option<[u8; 16]>) {
+    fn load_with_card(&self, blocking: &crate::rt::Blocking, internal_bytes: Option<&[u8]>) -> (Config, Option<[u8; 16]>, Option<Vec<u8>>) {
         let record = self.card_record().expect("installed paths");
         crate::record_profile_stage("profile-config-read-begin");
         let card = read_file(blocking, &self.config_path);
@@ -814,7 +822,7 @@ impl Paths {
                 crate::record_profile_stage("profile-config-parse-returned");
                 let Some(card) = parsed else {
                     log::warn!("Card settings are invalid; keeping the card file and using the internal settings");
-                    return (parse_config_bytes(internal_bytes).unwrap_or_default(), None);
+                    return (parse_config_bytes(internal_bytes).unwrap_or_default(), None, None);
                 };
                 let unchanged = read_file(blocking, &record).is_ok_and(|seen| seen == fingerprint_text(&fingerprint).as_bytes());
                 if !unchanged || internal_bytes == Some(bytes.as_slice()) {
@@ -824,7 +832,14 @@ impl Paths {
                             log::warn!("Could not record the card settings");
                         }
                     }
-                    return (card, Some(fingerprint));
+                    return (card, Some(fingerprint), None);
+                }
+                // Fast path: when card holds unmodeled fields or `[portal]`, its
+                // normalized serialization matches the internal snapshot directly,
+                // avoiding both a second TOML parse and a second serialization.
+                let normalized = card.serialized().ok();
+                if normalized.is_some() && internal_bytes == normalized.as_deref() {
+                    return (card, Some(fingerprint), normalized);
                 }
                 // The internal copy never holds `[portal]`; the card's is current.
                 let stored = parse_config_bytes(internal_bytes).map(|mut current| { current.portal = card.portal.clone(); current });
@@ -834,10 +849,10 @@ impl Paths {
                     Some(current) if current != card => {
                         let revision = self.write_card(blocking, &record, &current);
                         if revision.is_none() { log::warn!("Could not update the card settings"); }
-                        (current, revision)
+                        (current, revision, None)
                     }
                     // No internal snapshot, or internal matches card: the card wins.
-                    _ => (card, Some(fingerprint)),
+                    _ => (card, Some(fingerprint), normalized),
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -847,11 +862,11 @@ impl Paths {
                 let revision = self.write_card(blocking, &record, &config);
                 if revision.is_some() { log::info!("Card settings written from the internal settings"); }
                 else { log::warn!("Could not write the card settings"); }
-                (config, revision)
+                (config, revision, None)
             }
             Err(_) => {
                 log::warn!("Card settings unavailable; using the internal settings");
-                (parse_config_bytes(internal_bytes).unwrap_or_default(), None)
+                (parse_config_bytes(internal_bytes).unwrap_or_default(), None, None)
             }
         }
     }
@@ -920,16 +935,30 @@ impl Paths {
         self.log_path.clone()
     }
 
+    /// Ensure only the directories needed for early logging and config startup
+    /// (avoiding cold card directory traversals before `app-start`).
+    pub fn create_startup_dirs(&self, _blocking: &crate::rt::Blocking) -> std::io::Result<()> {
+        let ensure = |d: &Path| -> std::io::Result<()> {
+            if d.is_dir() { Ok(()) } else { std::fs::create_dir_all(d) }
+        };
+        ensure(self.root.as_path())?;
+        if let Some(parent) = self.log_path.parent() { ensure(parent)?; }
+        Ok(())
+    }
+
     pub fn create_all(&self, _blocking: &crate::rt::Blocking) -> std::io::Result<()> {
-        for d in [self.root.clone(), self.stream_partials(), self.art_cache(), self.offline()] {
-            std::fs::create_dir_all(d)?;
+        let ensure = |d: &Path| -> std::io::Result<()> {
+            if d.is_dir() { Ok(()) } else { std::fs::create_dir_all(d) }
+        };
+        for d in [self.root.as_path(), &self.stream_partials(), &self.art_cache(), &self.offline()] {
+            ensure(d)?;
         }
-        if !self.ephemeral_media {std::fs::create_dir_all(self.media_root().join("audiobooks"))?;}
+        if !self.ephemeral_media { ensure(&self.media_root().join("audiobooks"))?; }
         if self.writable_config {
-            if let Some(parent) = self.config_path.parent() { std::fs::create_dir_all(parent)?; }
+            if let Some(parent) = self.config_path.parent() { ensure(parent)?; }
         }
-        if let Some(parent) = self.log_path.parent() { std::fs::create_dir_all(parent)?; }
-        if let Some(parent) = self.database_path.parent() { std::fs::create_dir_all(parent)?; }
+        if let Some(parent) = self.log_path.parent() { ensure(parent)?; }
+        if let Some(parent) = self.database_path.parent() { ensure(parent)?; }
         Ok(())
     }
 }
