@@ -48,4 +48,13 @@ python3 tools/release-source.py --package "$release/update.tar" \
   --out "$release/player-source.tar.gz"
 python3 tools/release-symbols.py pack --build build/paired-player \
   --out "$release/q2nd-symbols.tar.gz" > /dev/null
-(cd "$release" && sha256sum update.tar result.json player-source.tar.gz q2nd-symbols.tar.gz stock-radio-source.tar.gz > SHA256SUMS)
+unsquashfs -cat "$image/rootfs.squashfs" etc/q2-os-release.json > "$image/q2-os-release.json"
+python3 tools/build-app-ota.py build \
+  --player "$PWD/build/paired-player/q2nd" \
+  --build-result "$PWD/build/paired-player/result.json" \
+  --component-lock "$inputs/component-lock.json" \
+  --os-release-json "$image/q2-os-release.json" \
+  --qemu-user "$inputs/qemu/bin/qemu-mipsel" \
+  --sdk "$inputs/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot" \
+  --out "$release" > /dev/null
+(cd "$release" && sha256sum update.tar result.json player-source.tar.gz q2nd-symbols.tar.gz stock-radio-source.tar.gz q2-app.squashfs q2-app.manifest app-update.json > SHA256SUMS)

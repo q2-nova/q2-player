@@ -4,8 +4,14 @@ use super::{App, UiMsg, Request};
 use crate::config::{Config, Save, ShelfLibraryPreference};
 use std::{io::ErrorKind, sync::Arc, time::Instant};
 
-#[derive(Clone, Copy)]
-pub(super) enum Handoff { Usb, Power(bool), Restart }
+#[derive(Clone)]
+pub(super) enum Handoff {
+    Usb,
+    Power(bool),
+    Restart,
+    ApplyUpdate(crate::ota::StagedUpdate),
+    RollbackApp,
+}
 #[derive(Default)]
 pub(super) struct State {
     revision: u64,
@@ -135,8 +141,9 @@ impl App {
     }
     pub(super) fn request_settings_handoff(&mut self, handoff: Handoff) {
         if self.settings_save.handoff.is_some() || self.settings_save.restarting { return; }
+        let is_restart = matches!(handoff, Handoff::Restart);
         self.settings_save.handoff = Some(handoff);
-        if matches!(handoff, Handoff::Restart) { self.settings_changed(); }
+        if is_restart { self.settings_changed(); }
         self.continue_settings_handoff();
     }
     fn continue_settings_handoff(&mut self) {
@@ -148,6 +155,8 @@ impl App {
         match self.settings_save.handoff.take().unwrap() {
             Handoff::Usb => self.open_usb_drive_saved(),
             Handoff::Power(off) => self.prepare_power_saved(off),
+            Handoff::ApplyUpdate(staged) => self.apply_ota_update_saved(staged),
+            Handoff::RollbackApp => self.rollback_app_update_saved(),
             Handoff::Restart => {
                 self.settings_save.restarting = true;
                 let revision = self.settings_save.revision;

@@ -1,0 +1,114 @@
+name: App-only OTA release
+
+on:
+  push:
+    tags: ['app-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  app-ota:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    concurrency:
+      group: app-ota-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^app-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" \
+            --jq 'if .commit.verification.verified then .sha else empty end')
+          [[ "$sha" == "$(git rev-parse HEAD)" ]]
+          tag_object=$(git rev-parse "refs/tags/$GITHUB_REF_NAME")
+          [[ "$GITHUB_SHA" == "$sha" || "$GITHUB_SHA" == "$tag_object" ]]
+          remote_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ "$remote_tag" == "$tag_object" ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" |
+            jq -e --arg tag "$GITHUB_REF_NAME" --arg sha "$sha" \
+              '.tag == $tag and .object.type == "commit" and .object.sha == $sha and .verification.verified == true'
+          is_rc=false
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then is_rc=true; fi
+          printf 'APP_PLAYER_COMMIT=%s\nAPP_TAG_OBJECT=%s\nAPP_IS_RC=%s\n' "$sha" "$tag_object" "$is_rc" >> "$GITHUB_ENV"
+      - run: python3 -m unittest discover -s tests/release -p 'test_*.py' -v
+      - name: Admit tagged SDK, compiler, platform and QEMU releases
+        env:
+          GH_TOKEN: ${{ secrets.Q2_COMPONENTS_READ_TOKEN || github.token }}
+          COMPONENTS_OWNER: ${{ vars.Q2_COMPONENTS_OWNER || 'q2-nova' }}
+        run: |
+          python3 tools/fetch-build-tools.py --owner "$COMPONENTS_OWNER" --out build/app-rc-inputs
+      - name: Install SquashFS and QEMU runtime tools
+        run: |
+          mapfile -t runtime < <(jq -r '.files[].runtime_dependencies[].package' build/app-rc-inputs/qemu/qemu-artifact.json | sort -u)
+          for name in "${runtime[@]}"; do
+            [[ "$name" =~ ^[a-z0-9][a-z0-9+.-]*(:amd64)?$ ]]
+          done
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools ffmpeg "${runtime[@]}"
+      - name: Fetch locked Cargo sources, profile q2nd and build the paired target
+        run: |
+          nightly=$(jq -er .rust_toolchain build/app-rc-inputs/q2-os/os/sources.json)
+          rustup toolchain install "$nightly" --profile minimal --component rust-src
+          cargo "+$nightly" fetch --locked
+          std_manifest="$PWD/build/app-rc-inputs/compiler/install/lib/rustlib/src/rust/library/Cargo.toml"
+          cargo "+$nightly" fetch --locked --manifest-path "$std_manifest"
+          python3 tools/pgo.py profile --component-lock build/app-rc-inputs/component-lock.json \
+            --sdk build/app-rc-inputs/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot \
+            --toolchain-repo build/app-rc-inputs/q2-toolchain --compiler-work build/app-rc-inputs/compiler \
+            --os-repo build/app-rc-inputs/q2-os --qemu-user build/app-rc-inputs/qemu/bin/qemu-mipsel --out build/pgo
+          about_ver=$(python3 -c "import tomllib; print(tomllib.load(open('tools/notices/notices.toml', 'rb'))['cargo_about'])")
+          cargo "+$nightly" install --locked cargo-about --version "$about_ver" --features cli
+          python3 tools/build-target.py --component-lock build/app-rc-inputs/component-lock.json \
+            --sdk build/app-rc-inputs/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot \
+            --toolchain-repo build/app-rc-inputs/q2-toolchain --compiler-work build/app-rc-inputs/compiler \
+            --os-repo build/app-rc-inputs/q2-os --producer-inputs build/app-rc-inputs/producer-inputs.json \
+            --profile-use build/pgo/q2nd.profdata --out build/paired-player
+          jq -e '.profile == "release" and .release_eligible == true and .features.q2nd == []' build/paired-player/result.json
+          python3 tools/release-candidate.py check-profile --build-result build/paired-player/result.json \
+            --source "$APP_PLAYER_COMMIT"
+      - name: Pack and verify app-only OTA squashfs bundle
+        run: |
+          mkdir -p build/app-ota-release
+          python3 tools/build-app-ota.py build \
+            --player "$PWD/build/paired-player/q2nd" \
+            --build-result "$PWD/build/paired-player/result.json" \
+            --component-lock build/app-rc-inputs/component-lock.json \
+            --target-tar build/app-rc-inputs/q2-os-assets/target.tar.gz \
+            --qemu-user build/app-rc-inputs/qemu/bin/qemu-mipsel \
+            --sdk build/app-rc-inputs/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot \
+            --out build/app-ota-release
+          python3 tools/release-symbols.py pack --build build/paired-player \
+            --out build/app-ota-release/q2nd-symbols.tar.gz > /dev/null
+          (cd build/app-ota-release && sha256sum q2-app.squashfs q2-app.manifest app-update.json q2nd-symbols.tar.gz > SHA256SUMS)
+      - name: Publish app-only OTA GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          remote_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ "$remote_tag" == "$APP_TAG_OBJECT" ]]
+          app_ver=$(jq -r .app_version build/app-ota-release/app-update.json)
+          flags=(--verify-tag --title "Q2 Nova App $GITHUB_REF_NAME (q2nd $app_ver)")
+          if [[ "$APP_IS_RC" == "true" ]]; then
+            flags+=(--prerelease --draft)
+          else
+            flags+=(--latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            build/app-ota-release/q2-app.squashfs \
+            build/app-ota-release/q2-app.manifest \
+            build/app-ota-release/app-update.json \
+            build/app-ota-release/q2nd-symbols.tar.gz \
+            build/app-ota-release/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            "${flags[@]}" \
+            --notes "Standalone app-only OTA release for Shanling Q2 Nova (q2nd $app_ver, commit $APP_PLAYER_COMMIT). Installable directly from Settings → System → Software Update on compatible Q2 Nova OS images."

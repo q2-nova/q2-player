@@ -291,6 +291,7 @@ pub(super) fn rows(page: Page, ctx: &Ctx) -> Vec<Row> {
             toggle("Clicker", 41, true, ctx),
             choice_link("Sleep When Idle", "Sleep When Idle", ctx),
             settings("Date & Time", DateTime),
+            Row::new("Software Update", RowAction::None).dim(true),
             settings("About", About).separated(),
         ],
         DateTime => vec![

@@ -13,6 +13,7 @@ from pathlib import Path
 TAG = r'stock-v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*'
 RADIO_SOURCE = 'stock-radio-source.tar.gz'
 PAYLOADS = ('update.tar', 'result.json', 'player-source.tar.gz', 'q2nd-symbols.tar.gz', RADIO_SOURCE)
+APP_OTA_PAYLOADS = ('q2-app.squashfs', 'q2-app.manifest', 'app-update.json')
 # Owner-approved exact stock Bluetooth patch and configuration.
 BLUETOOTH = {
     'rtl8733bs_fw': '99603578f7f2b969e40a8156d1bdfd96f3418b4dc39770b6dc9a2eec1cb7bbe8',
@@ -41,13 +42,25 @@ def read_archive(os_repo, package, sha):
     ]))
 
 
+def payloads_in(directory):
+    present = [name for name in APP_OTA_PAYLOADS if (directory / name).exists()]
+    if present and len(present) != len(APP_OTA_PAYLOADS):
+        raise ValueError('incomplete app OTA bundle in stock release directory')
+    return (*PAYLOADS, *APP_OTA_PAYLOADS) if present else PAYLOADS
+
+
 def admit(directory, tag, commit, trial, os_repo):
     if not re.fullmatch(TAG, tag) or not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('invalid stock tag or player commit')
+    files = payloads_in(directory)
     sums = directory / 'SHA256SUMS'
-    expected = ''.join(f'{digest(directory / name)}  {name}\n' for name in PAYLOADS)
+    expected = ''.join(f'{digest(directory / name)}  {name}\n' for name in files)
     if sums.read_text() != expected:
         raise ValueError('stock assets differ from SHA256SUMS')
+    if len(files) > len(PAYLOADS):
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name('build-app-ota.py')))['verify_dir'](
+            directory, expected_commit=commit)
     report = json.loads((directory / 'result.json').read_text())
     version, starting = trial
     package_sha = expected.split()[0]
@@ -114,7 +127,7 @@ def stage(directory, repository, tag, commit, metadata_path, os_repo):
     release_id = int(draft['id'])
     if draft['draft'] is not True or draft['prerelease'] is not True or draft['tag_name'] != tag:
         raise ValueError('GitHub did not create the requested stock draft')
-    for name in (*PAYLOADS, 'SHA256SUMS'):
+    for name in (*payloads_in(directory), 'SHA256SUMS'):
         asset = api(f'https://uploads.github.com/{endpoint}/{release_id}/assets?name={name}',
                     '-X', 'POST', '-H', 'Content-Type: application/octet-stream',
                     '--input', str(directory / name))

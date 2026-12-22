@@ -44,11 +44,12 @@ def digests(release_data):
 
 
 def check(draft, directory, tag, commit, os_repo, hardware, os_release):
+    assets = (*STOCK['payloads_in'](directory), 'SHA256SUMS')
     if (draft['tagName'] != tag or not draft['isDraft'] or not draft['isPrerelease']
-            or set(digests(draft)) != set(ASSETS)):
+            or set(digests(draft)) != set(assets)):
         raise ValueError('expected the unmodified stock RC draft and complete assets')
     local = {name: 'sha256:' + STOCK['digest'](QUALIFICATION['regular'](directory, name))
-             for name in ASSETS}
+             for name in assets}
     if digests(draft) != local:
         raise ValueError('local files differ from the GitHub stock RC draft')
     report = QUALIFICATION['load'](directory / 'result.json')
@@ -134,8 +135,9 @@ def main():
         existing = gh('api', endpoint, '--paginate', '--slurp')
         if any(row['tag_name'] == args.stable for page in existing for row in page):
             raise ValueError('a stable release or draft already uses this tag')
+        assets = (*STOCK['payloads_in'](args.directory), 'SHA256SUMS')
         subprocess.run([
-            'gh', 'release', 'create', args.stable, *(args.directory / name for name in ASSETS),
+            'gh', 'release', 'create', args.stable, *(args.directory / name for name in assets),
             '--repo', args.repo, '--verify-tag', '--draft', '--title', f'Shanling Q2 {args.stable}',
             '--notes-file', args.notes,
         ], check=True)

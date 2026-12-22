@@ -26,6 +26,7 @@ mod playtrace;
 mod process_profile;
 mod numeric_probe;
 mod net;
+mod ota;
 mod tailscale;
 mod platform;
 mod perf;
@@ -681,6 +682,7 @@ fn main() {
             rt::jobs().run_isolated(sysinfo::load_installed_os_version_blocking);
             diagnostics::start_delivery();
             if args.mode == Mode::Mainline {
+                ota::start_trial_confirmation();
                 rt::jobs().run_isolated(diagnostics::observe_kernel_archive);
                 let baseline = app.config.telemetry.clone();
                 let directory = diagnostic_directory.clone();
@@ -953,6 +955,8 @@ async fn request(app: &mut App, platform: &mut dyn Platform, r: Request) -> Opti
             app.net.set_offline_mode_async(offline, requested, &networks).await;
         }
         Request::UsbDrive => app.open_usb_drive(),
+        Request::ApplyUpdate(staged) => app.apply_ota_update(staged),
+        Request::RollbackApp => app.rollback_app_update(),
         Request::Restart => app.begin_restart(),
         Request::RestartReady => return Some(0),
     }

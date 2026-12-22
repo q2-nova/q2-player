@@ -424,6 +424,10 @@ fn system_menu_ends_at_date_and_time_then_about() {
     step(&mut app, Event::Back);
     step(&mut app, Event::Scroll(-1));
     step(&mut app, Event::Center);
+    assert_eq!(title(&app), "Software Update");
+    step(&mut app, Event::Back);
+    step(&mut app, Event::Scroll(-1));
+    step(&mut app, Event::Center);
     assert_eq!(title(&app), "Date & Time");
     assert!(app.pending.is_empty());
 }
