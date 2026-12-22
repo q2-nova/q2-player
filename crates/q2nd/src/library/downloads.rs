@@ -202,13 +202,26 @@ pub(super) fn lane() -> &'static crate::rt::Jobs {
     LANE.get_or_init(|| crate::rt::Jobs::serial("downloads").expect("downloads lane"))
 }
 
-async fn wait_for_work(wake: &Notify, queued: usize, runnable: bool) {
+enum DrainResult {
+    Idle,
+    Transient { progressed: bool },
+}
+
+fn retry_delay(transient_failures: u32) -> Duration {
+    match transient_failures {
+        1 => Duration::from_secs(2),
+        2 => Duration::from_secs(5),
+        _ => Duration::from_secs(15),
+    }
+}
+
+async fn wait_for_work(wake: &Notify, queued: usize, runnable: bool, retry_after: Duration) {
     if queued == 0 || !runnable {
         wake.notified().await;
     } else {
         tokio::select! {
             () = wake.notified() => {},
-            () = tokio::time::sleep(Duration::from_secs(15)) => {},
+            () = tokio::time::sleep(retry_after) => {},
         }
     }
 }
@@ -229,11 +242,16 @@ async fn queued(weak: &Weak<Library>) -> Option<(usize, bool)> {
 /// during either database lookup or worker completion, just as the old bool
 /// did. Dropping the library wakes an idle waiter immediately.
 async fn run(weak: Weak<Library>, wake: Arc<Notify>) {
+    let mut transient_failures: u32 = 0;
     loop {
         let Some((count, runnable)) = queued(&weak).await else { return };
-        wait_for_work(&wake, count, runnable).await;
+        if count == 0 || !runnable { transient_failures = 0; }
+        wait_for_work(&wake, count, runnable, retry_delay(transient_failures)).await;
         let Some((count, runnable)) = queued(&weak).await else { return };
-        if count == 0 || !runnable { continue; }
+        if count == 0 || !runnable {
+            transient_failures = 0;
+            continue;
+        }
         let Some(lib) = weak.upgrade() else { return };
         // Clear any wake stored before `drain` inspects the queue so a
         // transient failure waits for a new wake or the retry backoff.
@@ -244,9 +262,15 @@ async fn run(weak: Weak<Library>, wake: Arc<Notify>) {
         }
         // Detached ownership survives coordinator cancellation until writes and
         // publication finish. No externally exposed handle aborts this task.
-        if let Err(error) = crate::rt::io().spawn(async move { drain(lib).await }).await {
-            log::error!("downloads worker: {error}");
-            return;
+        match crate::rt::io().spawn(async move { drain(lib).await }).await {
+            Ok(DrainResult::Transient { progressed }) => {
+                transient_failures = if progressed { 1 } else { transient_failures.saturating_add(1) };
+            }
+            Ok(DrainResult::Idle) => transient_failures = 0,
+            Err(error) => {
+                log::error!("downloads worker: {error}");
+                return;
+            }
         }
     }
 }
@@ -260,7 +284,8 @@ fn transient_download(error:&LibError)->bool {
     }
 }
 
-async fn drain(lib: Arc<Library>) {
+async fn drain(lib: Arc<Library>) -> DrainResult {
+    let mut progressed = false;
     while !lib.downloads.is_paused() && lib.is_online() {
         let work = match next_work_async(&lib).await {
             Ok(Some(work)) => work,
@@ -285,9 +310,12 @@ async fn drain(lib: Arc<Library>) {
         *lib.downloads.current.lock().unwrap()=None;
         if let Err(error)=result {
             // Keep the exact durable ticket queued across transport outages.
-            // The coordinator retries on a wake or its bounded 15s timer;
+            // The coordinator retries on a wake or its progressive backoff;
             // authentication, media and card failures remain explicit errors.
-            if transient_download(&error) { lib.notify(LibEvent::Downloads); break; }
+            if transient_download(&error) {
+                lib.notify(LibEvent::Downloads);
+                return DrainResult::Transient { progressed };
+            }
             // Say why it failed (the card is full, ...) and report the code.
             lib.notify(LibEvent::Notice(crate::ux::present_in(&error.to_string(), crate::ux::Journey::Download)));
             if let Err(error)=finish_error_async(&lib,&work,&error).await {
@@ -295,9 +323,12 @@ async fn drain(lib: Arc<Library>) {
                 lib.notify(LibEvent::Downloads);
                 break;
             }
+        } else {
+            progressed = true;
         }
         lib.notify(LibEvent::Downloads);
     }
+    DrainResult::Idle
 }
 
 use md5::{Digest, Md5};
@@ -1145,14 +1176,14 @@ mod tests {
     async fn empty_download_queue_waits_for_a_kick_and_queued_work_retains_retry() {
         let wake = Arc::new(Notify::new());
         let task_wake = wake.clone();
-        let empty = tokio::spawn(async move { wait_for_work(&task_wake, 0, true).await });
+        let empty = tokio::spawn(async move { wait_for_work(&task_wake, 0, true, retry_delay(0)).await });
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(7200)).await;
         assert!(!empty.is_finished(), "an empty queue has no hourly liveness poll");
         wake.notify_one();
         empty.await.unwrap();
         let offline_wake = wake.clone();
-        let offline = tokio::spawn(async move { wait_for_work(&offline_wake, 1, false).await });
+        let offline = tokio::spawn(async move { wait_for_work(&offline_wake, 1, false, retry_delay(1)).await });
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(7200)).await;
         assert!(!offline.is_finished(), "paused or offline downloads have no periodic poll");
@@ -1161,10 +1192,16 @@ mod tests {
         // A kick delivered before registration is retained too.
         wake.notify_one();
         let now = tokio::time::Instant::now();
-        wait_for_work(&wake, 0, true).await;
+        wait_for_work(&wake, 0, true, retry_delay(0)).await;
         assert_eq!(tokio::time::Instant::now(), now);
-        wait_for_work(&wake, 1, true).await;
-        assert_eq!(tokio::time::Instant::now() - now, Duration::from_secs(15));
+        assert_eq!(retry_delay(1), Duration::from_secs(2));
+        assert_eq!(retry_delay(2), Duration::from_secs(5));
+        assert_eq!(retry_delay(3), Duration::from_secs(15));
+        wait_for_work(&wake, 1, true, retry_delay(1)).await;
+        assert_eq!(tokio::time::Instant::now() - now, Duration::from_secs(2));
+        let next = tokio::time::Instant::now();
+        wait_for_work(&wake, 1, true, retry_delay(3)).await;
+        assert_eq!(tokio::time::Instant::now() - next, Duration::from_secs(15));
     }
 
     #[test]
