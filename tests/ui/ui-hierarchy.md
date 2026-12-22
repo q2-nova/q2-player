@@ -1288,6 +1288,7 @@ Back → `Settings`; long Center → `same screen`.
 | Touchscreen | Off | `command 42` | System (Touchscreen → On); toast "Touchscreen is a work in progress" | — | Settings |
 | Sleep When Idle | 10 Minutes | `command 40` | Sleep When Idle | — | System |
 | Date & Time |  | `SettingsPage(DateTime)` | Date & Time | — | System |
+| Software Update |  | `SoftwareUpdate` | Software Update | — | System |
 | — About |  | `SettingsPage(About)` | About | — | System |
 
 ### Q2 → Settings → System → Sleep When Idle
@@ -1340,6 +1341,18 @@ Back → `Time Zone`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Cancel |  | `command 0` | Time Zone | — | Date & Time |
 | Apply & Restart |  | `command 1` | Time Zone; request Restart | — | Date & Time |
+
+### Q2 → Settings → System → Software Update
+
+Runtime screen: `Software Update`; control: `list`; script control settled: `true`.
+
+Back → `System`; long Center → `same screen`.
+
+| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
+| --- | --- | --- | --- | --- | --- |
+| OS Version | Unavailable | `information` | passive row | — | — |
+| App Version | 0.136.0 | `information` | passive row | — | — |
+| — Check for Updates |  | `command 1` | Software Update; toast "Turn off Offline Mode first" | — | System |
 
 ### Q2 → Settings → System → About
 
@@ -2839,6 +2852,7 @@ Back → `Settings`; long Center → `same screen`.
 | Touchscreen | Off | `command 42` | System (Touchscreen → On); toast "Touchscreen is a work in progress" | — | Settings |
 | Sleep When Idle | 10 Minutes | `command 40` | Sleep When Idle | — | System |
 | Date & Time |  | `SettingsPage(DateTime)` | Date & Time | — | System |
+| Software Update |  | `SoftwareUpdate` | Software Update | — | System |
 | — About |  | `SettingsPage(About)` | About | — | System |
 
 ### Q2 → Settings → System → Sleep When Idle
@@ -2891,6 +2905,18 @@ Back → `Time Zone`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Cancel |  | `command 0` | Time Zone | — | Date & Time |
 | Apply & Restart |  | `command 1` | Time Zone; request Restart | — | Date & Time |
+
+### Q2 → Settings → System → Software Update
+
+Runtime screen: `Software Update`; control: `list`; script control settled: `true`.
+
+Back → `System`; long Center → `same screen`.
+
+| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
+| --- | --- | --- | --- | --- | --- |
+| OS Version | Unavailable | `information` | passive row | — | — |
+| App Version | 0.136.0 | `information` | passive row | — | — |
+| — Check for Updates |  | `command 1` | Software Update; toast "Turn off Offline Mode first" | — | System |
 
 ### Q2 → Settings → System → About
 
@@ -4771,6 +4797,7 @@ Back → `Settings`; long Center → `same screen`.
 | Touchscreen | Off | `command 42` | System (Touchscreen → On); toast "Touchscreen is a work in progress" | — | Settings |
 | Sleep When Idle | 10 Minutes | `command 40` | Sleep When Idle | — | System |
 | Date & Time |  | `SettingsPage(DateTime)` | Date & Time | — | System |
+| Software Update |  | `SoftwareUpdate` | Software Update | — | System |
 | — About |  | `SettingsPage(About)` | About | — | System |
 
 ### Q2 → Settings → System → Sleep When Idle
@@ -4823,6 +4850,18 @@ Back → `Time Zone`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Cancel |  | `command 0` | Time Zone | — | Date & Time |
 | Apply & Restart |  | `command 1` | Time Zone; request Restart | — | Date & Time |
+
+### Q2 → Settings → System → Software Update
+
+Runtime screen: `Software Update`; control: `list`; script control settled: `true`.
+
+Back → `System`; long Center → `same screen`.
+
+| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
+| --- | --- | --- | --- | --- | --- |
+| OS Version | Unavailable | `information` | passive row | — | — |
+| App Version | 0.136.0 | `information` | passive row | — | — |
+| — Check for Updates |  | `command 1` | Software Update; toast "Turn off Offline Mode first" | — | System |
 
 ### Q2 → Settings → System → About
 
@@ -7099,6 +7138,7 @@ Back → `Settings`; long Center → `same screen`.
 | Touchscreen | Off | `command 42` | System (Touchscreen → On); toast "Touchscreen is a work in progress" | — | Settings |
 | Sleep When Idle | 10 Minutes | `command 40` | Sleep When Idle | — | System |
 | Date & Time |  | `SettingsPage(DateTime)` | Date & Time | — | System |
+| Software Update |  | `SoftwareUpdate` | Software Update | — | System |
 | — About |  | `SettingsPage(About)` | About | — | System |
 
 ### Q2 → Settings → System → Sleep When Idle
@@ -7151,6 +7191,18 @@ Back → `Time Zone`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Cancel |  | `command 0` | Time Zone | — | Date & Time |
 | Apply & Restart |  | `command 1` | Time Zone; request Restart | — | Date & Time |
+
+### Q2 → Settings → System → Software Update
+
+Runtime screen: `Software Update`; control: `list`; script control settled: `true`.
+
+Back → `System`; long Center → `same screen`.
+
+| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
+| --- | --- | --- | --- | --- | --- |
+| OS Version | Unavailable | `information` | passive row | — | — |
+| App Version | 0.136.0 | `information` | passive row | — | — |
+| — Check for Updates |  | `command 1` | Software Update; toast "Turn off Offline Mode first" | — | System |
 
 ### Q2 → Settings → System → About
 
@@ -8650,6 +8702,7 @@ Back → `Settings`; long Center → `same screen`.
 | Touchscreen | Off | `command 42` | System (Touchscreen → On); toast "Touchscreen is a work in progress" | — | Settings |
 | Sleep When Idle | 10 Minutes | `command 40` | Sleep When Idle | — | System |
 | Date & Time |  | `SettingsPage(DateTime)` | Date & Time | — | System |
+| Software Update |  | `SoftwareUpdate` | Software Update | — | System |
 | — About |  | `SettingsPage(About)` | About | — | System |
 
 ### Q2 → Settings → System → Sleep When Idle
@@ -8702,6 +8755,18 @@ Back → `Time Zone`; long Center → `same screen`.
 | --- | --- | --- | --- | --- | --- |
 | Cancel |  | `command 0` | Time Zone | — | Date & Time |
 | Apply & Restart |  | `command 1` | Time Zone; request Restart | — | Date & Time |
+
+### Q2 → Settings → System → Software Update
+
+Runtime screen: `Software Update`; control: `list`; script control settled: `true`.
+
+Back → `System`; long Center → `same screen`.
+
+| Row | Value | Actual row action | Tap result | Long Center | Back after tap |
+| --- | --- | --- | --- | --- | --- |
+| OS Version | Unavailable | `information` | passive row | — | — |
+| App Version | 0.136.0 | `information` | passive row | — | — |
+| — Check for Updates |  | `command 1` | Software Update; toast "Turn off Offline Mode first" | — | System |
 
 ### Q2 → Settings → System → About
 

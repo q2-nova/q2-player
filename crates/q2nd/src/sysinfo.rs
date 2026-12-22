@@ -29,13 +29,29 @@ pub struct SystemInfo {
     pub card_bytes: Option<u64>,
 }
 
+/// Public installed OS identity from `/etc/q2-os-release.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledRelease {
+    pub release_tag: String,
+    pub kernel_source_commit: Option<String>,
+    pub app_source_commit: Option<String>,
+    pub app_sha256: Option<String>,
+    pub platform_library_sha256: Option<String>,
+    pub portal_protocol: Option<u32>,
+}
+
 /// Public installed OS identity. App releases (`CARGO_PKG_VERSION`), kernel
 /// builds are deliberately independent of this tag.
-static VERSION: OnceLock<Option<String>> = OnceLock::new();
+static RELEASE: OnceLock<Option<InstalledRelease>> = OnceLock::new();
 
 /// Memory-only during interaction; normal startup initializes the public tag.
 pub fn installed_os_version() -> Option<&'static str> {
-    VERSION.get().and_then(Option::as_deref)
+    installed_release().map(|r| r.release_tag.as_str())
+}
+
+/// Full parsed `/etc/q2-os-release.json` identity, if present and valid.
+pub fn installed_release() -> Option<&'static InstalledRelease> {
+    RELEASE.get().and_then(Option::as_ref)
 }
 
 /// Ordinary startup boundary, before entering the UI runtime.
@@ -48,16 +64,31 @@ pub(crate) fn load_installed_os_version() {
 
 /// Finite background worker boundary, after first frame.
 pub(crate) fn load_installed_os_version_blocking(blocking: &Blocking) {
-    VERSION.get_or_init(|| read_installed_os_version(blocking));
+    RELEASE.get_or_init(|| read_installed_release(blocking));
 }
 
-fn read_installed_os_version(blocking: &Blocking) -> Option<String> {
-    os_version(blocking, std::fs::File::open("/etc/q2-os-release.json").ok()?)
+fn read_installed_release(blocking: &Blocking) -> Option<InstalledRelease> {
+    parse_installed_release(blocking, std::fs::File::open("/etc/q2-os-release.json").ok()?)
 }
 
-fn os_version(_blocking: &Blocking, reader: impl Read) -> Option<String> {
+fn valid_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn parse_installed_release(_blocking: &Blocking, reader: impl Read) -> Option<InstalledRelease> {
     #[derive(serde::Deserialize)]
-    struct Release { release_tag: String }
+    struct PortalHelper {
+        protocol: Option<u32>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Release {
+        release_tag: String,
+        kernel_source_commit: Option<String>,
+        app_source_commit: Option<String>,
+        app_sha256: Option<String>,
+        platform_library_sha256: Option<String>,
+        portal_helper: Option<PortalHelper>,
+    }
     // This is small public metadata, never application configuration. Bound
     // both I/O and the displayed value; unknown fields permit schema evolution.
     const MAX_BYTES: u64 = 4096;
@@ -66,9 +97,19 @@ fn os_version(_blocking: &Blocking, reader: impl Read) -> Option<String> {
     if bytes.len() as u64 > MAX_BYTES { return None; }
     let release: Release = serde_json::from_slice(&bytes).ok()?;
     let tag = release.release_tag;
-    (!tag.is_empty() && tag.len() <= 64
-        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)))
-        .then_some(tag)
+    if tag.is_empty() || tag.len() > 64
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+    {
+        return None;
+    }
+    Some(InstalledRelease {
+        release_tag: tag,
+        kernel_source_commit: release.kernel_source_commit.filter(|s| valid_hex(s, 40)),
+        app_source_commit: release.app_source_commit.filter(|s| valid_hex(s, 40)),
+        app_sha256: release.app_sha256.filter(|s| valid_hex(s, 64)),
+        platform_library_sha256: release.platform_library_sha256.filter(|s| valid_hex(s, 64)),
+        portal_protocol: release.portal_helper.and_then(|p| p.protocol),
+    })
 }
 
 impl SystemInfo {
@@ -154,8 +195,19 @@ mod tests {
     #[test]
     fn installed_release_tag_is_typed_bounded_and_independent() {
         let blocking = Blocking::dedicated_thread();
-        let parse = |s: &str| os_version(&blocking, s.as_bytes());
+        let parse = |s: &str| parse_installed_release(&blocking, s.as_bytes()).map(|r| r.release_tag);
         assert_eq!(parse(r#"{"release_tag":"V0.16","profile":"split-installed-candidate","app_sha256":"generated"}"#).as_deref(), Some("V0.16"));
+        let full = parse_installed_release(
+            &blocking,
+            format!(
+                r#"{{"release_tag":"V0.16","kernel_source_commit":"{}","app_source_commit":"{}","app_sha256":"{}","platform_library_sha256":"{}","portal_helper":{{"protocol":1}}}}"#,
+                "a".repeat(40), "b".repeat(40), "c".repeat(64), "d".repeat(64)
+            ).as_bytes(),
+        ).unwrap();
+        assert_eq!(full.release_tag, "V0.16");
+        assert_eq!(full.kernel_source_commit.as_deref(), Some("a".repeat(40).as_str()));
+        assert_eq!(full.platform_library_sha256.as_deref(), Some("d".repeat(64).as_str()));
+        assert_eq!(full.portal_protocol, Some(1));
         for invalid in ["", "not json", "{}", r#"{"release_tag":16}"#,
             r#"{"release_tag":null}"#, r#"{"release_tag":""}"#,
             r#"{"release_tag":"V0.16\nforged"}"#, r#"{"release_tag":"V0.16 with text"}"#,
@@ -170,7 +222,7 @@ mod tests {
                 Err(std::io::ErrorKind::NotFound.into())
             }
         }
-        assert_eq!(os_version(&blocking, Broken), None);
+        assert_eq!(parse_installed_release(&blocking, Broken), None);
     }
 
     #[test]

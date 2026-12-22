@@ -97,6 +97,7 @@ pub enum Dest {
     Wifi,
     Tailscale,
     Bluetooth,
+    SoftwareUpdate,
 }
 
 pub enum Action {
@@ -297,6 +298,7 @@ pub struct Ctx<'a> {
     pub now: Instant,
     pub screen_on: bool,
     pub hardware: crate::platform::Hardware,
+    pub battery: Battery,
     pub usb_drive: &'a crate::usb::UsbDrive,
     /// False only in the hierarchy audit: background work is not started.
     background: bool,
@@ -323,6 +325,8 @@ pub enum Request {
     Restart,
     RestartReady,
     UsbDrive,
+    ApplyUpdate(crate::ota::StagedUpdate),
+    RollbackApp,
 }
 
 impl Ctx<'_> {
@@ -894,6 +898,7 @@ impl App {
                 now: self.input_time.unwrap_or_else(Instant::now),
                 screen_on: self.screen_on,
                 hardware: self.hardware,
+                battery: self.battery,
                 usb_drive: &self.usb_drive,
                 background: self.background,
                 tx: &self.tx,
@@ -1024,6 +1029,62 @@ impl App {
 
     pub fn open_usb_drive(&mut self) {
         self.request_settings_handoff(settings_save::Handoff::Usb);
+    }
+    pub fn apply_ota_update(&mut self, staged: crate::ota::StagedUpdate) {
+        self.request_settings_handoff(settings_save::Handoff::ApplyUpdate(staged));
+    }
+    pub fn rollback_app_update(&mut self) {
+        self.request_settings_handoff(settings_save::Handoff::RollbackApp);
+    }
+    pub(super) fn apply_ota_update_saved(&mut self, staged: crate::ota::StagedUpdate) {
+        let tx = self.tx.clone();
+        let prepare = self.player.clone();
+        let cancel = self.player.clone();
+        let lib = self.lib.clone();
+        let toast_msg = match &staged {
+            crate::ota::StagedUpdate::System { .. } => "Installing system update; rebooting…",
+            crate::ota::StagedUpdate::App { .. } => "Installing app update; restarting…",
+        };
+        self.toast(toast_msg);
+        crate::rt::io().spawn(async move {
+            let mut prepared = false;
+            let result: Result<(), String> = async {
+                prepare.prepare_handoff_async().await.map_err(|m| m.to_string())?;
+                prepared = true;
+                lib.save_now_async().await.map_err(|_| "Could not save queue; update cancelled".to_string())?;
+                let cfg = crate::ota::OtaConfig::default();
+                crate::rt::spawn_blocking(move |blocking| crate::ota::spawn_detached_apply(blocking, &cfg, &staged))
+                    .await
+                    .map_err(|_| "Update launcher stopped".to_string())?
+            }.await;
+            if let Err(err) = result {
+                if prepared { cancel.cancel_handoff(); }
+                let _ = tx.send(UiMsg::Notice(err));
+            }
+        });
+    }
+    pub(super) fn rollback_app_update_saved(&mut self) {
+        let tx = self.tx.clone();
+        let prepare = self.player.clone();
+        let cancel = self.player.clone();
+        let lib = self.lib.clone();
+        self.toast("Rolling back app update; restarting…");
+        crate::rt::io().spawn(async move {
+            let mut prepared = false;
+            let result: Result<(), String> = async {
+                prepare.prepare_handoff_async().await.map_err(|m| m.to_string())?;
+                prepared = true;
+                lib.save_now_async().await.map_err(|_| "Could not save queue; rollback cancelled".to_string())?;
+                let cfg = crate::ota::OtaConfig::default();
+                crate::rt::spawn_blocking(move |blocking| crate::ota::spawn_detached_rollback(blocking, &cfg))
+                    .await
+                    .map_err(|_| "Rollback launcher stopped".to_string())?
+            }.await;
+            if let Err(err) = result {
+                if prepared { cancel.cancel_handoff(); }
+                let _ = tx.send(UiMsg::Notice(err));
+            }
+        });
     }
     fn open_usb_drive_saved(&mut self) {
         let tx = self.tx.clone();

@@ -65,7 +65,10 @@ fn effects(app: &App) -> String {
             Request::ScreenOff => "request ScreenOff".into(),
             Request::Restart => "request Restart".into(),
             Request::RestartReady => "restart storage complete".into(),
-            Request::UsbDrive => "request UsbDrive".into(), Request::SetBrightness(value) => format!("request Brightness {value}"),
+            Request::UsbDrive => "request UsbDrive".into(),
+            Request::ApplyUpdate(_) => "request ApplyUpdate".into(),
+            Request::RollbackApp => "request RollbackApp".into(),
+            Request::SetBrightness(value) => format!("request Brightness {value}"),
             Request::Wifi(value) => format!("request Wi-Fi {value}"),
             Request::OfflineMode { offline, .. } => format!("request Offline Mode {offline}"),
             Request::Toast(message) => format!("request toast {message:?}"),
@@ -88,7 +91,7 @@ fn destination_key(dest: &Dest) -> String {
         Dest::Genre { .. } | Dest::Favorites | Dest::StarredSongs | Dest::StarredAlbums | Dest::StarredArtists |
         Dest::TopSongs { .. } | Dest::Search | Dest::SearchResults { .. } | Dest::Downloads | Dest::StorageUsage |
         Dest::Queue | Dest::Equalizer | Dest::SettingsPage(_) | Dest::Wifi | Dest::Tailscale | Dest::Bluetooth |
-        Dest::Spoken(_) => {},
+        Dest::SoftwareUpdate | Dest::Spoken(_) => {},
     }
     // Preserve every non-display field, including fields added to nested pages.
     format!("{identity:?}")

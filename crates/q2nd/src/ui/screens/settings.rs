@@ -302,6 +302,7 @@ impl Settings {
                 rows.extend([
                     choice("Sleep When Idle", SLEEP, options::minutes_label(c.power.sleep_minutes)),
                     link("Date & Time", Page::DateTime),
+                    Row::link("Software Update", Dest::SoftwareUpdate),
                     link("About", Page::About).separated(),
                 ]);
                 rows

@@ -22,6 +22,7 @@ pub mod wifi;
 pub(super) mod portal;
 pub mod tailscale;
 pub mod bluetooth;
+pub mod update;
 
 use super::{Dest, Screen};
 use menu::Menu;
@@ -70,6 +71,7 @@ pub fn open(dest: Dest, ctx: &super::Ctx) -> Box<dyn Screen> {
         Dest::Wifi => Box::new(wifi::Wifi::new()),
         Dest::Tailscale => Box::new(tailscale::Tailscale::new()),
         Dest::Bluetooth => Box::new(bluetooth::Bluetooth::new()),
+        Dest::SoftwareUpdate => Box::new(update::SoftwareUpdate::new()),
     }
 }
 

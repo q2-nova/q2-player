@@ -17,7 +17,7 @@ their requirements are.
 | Connections | Wi-Fi, Navidrome Server, Audiobookshelf, Tailscale, Offline Mode, USB Drive when available | `[wifi]`, `[server]`, `[audiobookshelf]`, `[tailscale]` | ABS-001, ABS-004, ABOUT-002, MUSIC-SYNC-001, NETWORK-001, NETWORK-003 |
 | Bluetooth | switch, paired devices, Pair New Device, Preferred Codec | `[bluetooth]` | BLUETOOTH-003; [Bluetooth headphones](bluetooth.md#settings) |
 | Storage | Storage Usage, Offline Mix, Mix Size (while Offline Mix is on), Song Cache Limit, Fetch Ahead, Clear Song Cache… | `[storage]` | STORAGE-002, STORAGE-005, DOWNLOAD-004, UX-010 |
-| System | Clicker, Touchscreen (when the panel exists), Sleep When Idle, Date & Time, About | `[display]`, `[power]` | SPEAKER-001, TOUCH-001, TIME-001, ABOUT-001 |
+| System | Clicker, Touchscreen (when the panel exists), Sleep When Idle, Date & Time, Software Update, About | `[display]`, `[power]` | SPEAKER-001, TOUCH-001, TIME-001, ABOUT-001 |
 
 Shuffle and Repeat are not in Settings: they are rows of the music Now
 Playing menu (SETTINGS-002). Brightness and Equalizer in the Now Playing
